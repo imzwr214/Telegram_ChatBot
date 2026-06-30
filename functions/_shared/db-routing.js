@@ -229,6 +229,23 @@ export async function syncDbData({ kvStore, d1Store, hyperdriveStore }, from, to
     }
   }
 
+  const editMappings = typeof src.getAllAdminEditMappingsRaw === 'function'
+    ? await src.getAllAdminEditMappingsRaw()
+    : []
+  if (typeof dst.saveAdminEditMapping === 'function') {
+    for (const item of editMappings || []) {
+      await dst.saveAdminEditMapping({
+        admin_group_id: item.admin_group_id,
+        admin_thread_id: item.admin_thread_id,
+        admin_message_id: item.admin_message_id,
+        target_user_id: item.target_user_id,
+        copied_user_message_id: item.copied_user_message_id,
+        message_type: item.message_type || 'other',
+        created_at: item.created_at || new Date().toISOString(),
+      })
+    }
+  }
+
   // Web users
   const wu = await src.getAllWebUsersRaw()
   if (to === 'd1') {

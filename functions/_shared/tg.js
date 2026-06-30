@@ -67,24 +67,47 @@ export class TG {
     });
   }
 
-  editText({ chatId, msgId, text, kb, parseMode = 'HTML' }) {
+  editMessageText({ chatId, msgId, text, entities, kb, parseMode, disableWebPagePreview }) {
     return this.call('editMessageText', {
-      chat_id: chatId, message_id: msgId, text, parse_mode: parseMode,
+      chat_id: chatId,
+      message_id: msgId,
+      text,
+      entities,
+      parse_mode: entities ? undefined : parseMode,
+      disable_web_page_preview: disableWebPagePreview,
       reply_markup: kb !== undefined ? { inline_keyboard: kb } : undefined,
     });
+  }
+
+  editMessageCaption({ chatId, msgId, caption, captionEntities, kb, parseMode }) {
+    return this.call('editMessageCaption', {
+      chat_id: chatId,
+      message_id: msgId,
+      caption,
+      caption_entities: captionEntities,
+      parse_mode: captionEntities ? undefined : parseMode,
+      reply_markup: kb !== undefined ? { inline_keyboard: kb } : undefined,
+    });
+  }
+
+  editMessageReplyMarkup({ chatId, msgId, kb }) {
+    return this.call('editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: msgId,
+      reply_markup: { inline_keyboard: kb },
+    });
+  }
+
+  editText({ chatId, msgId, text, kb, parseMode = 'HTML' }) {
+    return this.editMessageText({ chatId, msgId, text, kb, parseMode });
   }
 
   editCaption({ chatId, msgId, caption, kb, parseMode = 'HTML' }) {
-    return this.call('editMessageCaption', {
-      chat_id: chatId, message_id: msgId, caption, parse_mode: parseMode,
-      reply_markup: kb !== undefined ? { inline_keyboard: kb } : undefined,
-    });
+    return this.editMessageCaption({ chatId, msgId, caption, kb, parseMode });
   }
 
   editKb({ chatId, msgId, kb }) {
-    return this.call('editMessageReplyMarkup', {
-      chat_id: chatId, message_id: msgId, reply_markup: { inline_keyboard: kb },
-    });
+    return this.editMessageReplyMarkup({ chatId, msgId, kb });
   }
 
   answerCb({ id, text, alert = false }) {
@@ -156,7 +179,7 @@ export class TG {
   setWebhook({ url, secret }) {
     return this.call('setWebhook', {
       url, secret_token: secret,
-      allowed_updates: ['message', 'callback_query'],
+      allowed_updates: ['message', 'edited_message', 'callback_query'],
     });
   }
 

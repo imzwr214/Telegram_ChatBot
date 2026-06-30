@@ -138,8 +138,20 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT
 );
 
+CREATE TABLE IF NOT EXISTS admin_edit_mappings (
+  id TEXT PRIMARY KEY,
+  admin_group_id TEXT NOT NULL,
+  admin_thread_id BIGINT,
+  admin_message_id BIGINT NOT NULL,
+  target_user_id BIGINT NOT NULL,
+  copied_user_message_id BIGINT NOT NULL,
+  message_type TEXT,
+  created_at TEXT
+);
+
 CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_edit_mappings_admin_msg ON admin_edit_mappings(admin_group_id, admin_message_id);
 
 CREATE TABLE IF NOT EXISTS recent_convs (
   user_id BIGINT PRIMARY KEY,
@@ -202,6 +214,18 @@ CREATE TABLE IF NOT EXISTS messages (
   created_at TEXT,
   INDEX idx_messages_user (user_id),
   INDEX idx_messages_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS admin_edit_mappings (
+  id VARCHAR(255) PRIMARY KEY,
+  admin_group_id VARCHAR(255) NOT NULL,
+  admin_thread_id BIGINT,
+  admin_message_id BIGINT NOT NULL,
+  target_user_id BIGINT NOT NULL,
+  copied_user_message_id BIGINT NOT NULL,
+  message_type VARCHAR(64),
+  created_at TEXT,
+  UNIQUE KEY idx_admin_edit_mappings_admin_msg (admin_group_id, admin_message_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS recent_convs (
@@ -494,6 +518,64 @@ export class HyperdriveStore {
     }
     return true
   }
+  async saveAdminEditMapping(mapping) {
+    if (!mapping?.admin_group_id || mapping?.admin_message_id == null || !mapping?.target_user_id || !mapping?.copied_user_message_id) return false
+    const adminGroupId = String(mapping.admin_group_id)
+    const adminMessageId = Number(mapping.admin_message_id)
+    const id = `${adminGroupId}:${adminMessageId}`
+    const values = [
+      id,
+      adminGroupId,
+      mapping.admin_thread_id == null ? null : Number(mapping.admin_thread_id),
+      adminMessageId,
+      Number(mapping.target_user_id),
+      Number(mapping.copied_user_message_id),
+      String(mapping.message_type || 'other'),
+      mapping.created_at || new Date().toISOString(),
+    ]
+
+    if (this._dbType === 'mysql') {
+      await this._execute(
+        `INSERT INTO admin_edit_mappings(id,admin_group_id,admin_thread_id,admin_message_id,target_user_id,copied_user_message_id,message_type,created_at)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+         ON DUPLICATE KEY UPDATE
+           admin_thread_id=VALUES(admin_thread_id),
+           target_user_id=VALUES(target_user_id),
+           copied_user_message_id=VALUES(copied_user_message_id),
+           message_type=VALUES(message_type)`,
+        values,
+      )
+      return true
+    }
+
+    await this._execute(
+      `INSERT INTO admin_edit_mappings(id,admin_group_id,admin_thread_id,admin_message_id,target_user_id,copied_user_message_id,message_type,created_at)
+       VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+       ON CONFLICT(admin_group_id, admin_message_id) DO UPDATE SET
+         admin_thread_id=EXCLUDED.admin_thread_id,
+         target_user_id=EXCLUDED.target_user_id,
+         copied_user_message_id=EXCLUDED.copied_user_message_id,
+         message_type=EXCLUDED.message_type`,
+      values,
+    )
+    return true
+  }
+  async getAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return null
+    return this._first(
+      'SELECT * FROM admin_edit_mappings WHERE admin_group_id=$1 AND admin_message_id=$2',
+      [String(adminGroupId), Number(adminMessageId)],
+    )
+  }
+  async deleteAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return false
+    await this._execute(
+      'DELETE FROM admin_edit_mappings WHERE admin_group_id=$1 AND admin_message_id=$2',
+      [String(adminGroupId), Number(adminMessageId)],
+    )
+    return true
+  }
+  async getAllAdminEditMappingsRaw() { return this._all('SELECT * FROM admin_edit_mappings') }
   async getMsgs(userId, limit = 50, offset = 0) {
     return this._all('SELECT * FROM messages WHERE user_id=$1 ORDER BY created_at ASC LIMIT $2 OFFSET $3', [userId, limit, offset])
   }
@@ -581,6 +663,7 @@ export class HyperdriveStore {
     await this._execute('DELETE FROM whitelist')
     await this._execute('DELETE FROM recent_convs')
     await this._execute('DELETE FROM messages')
+    await this._execute('DELETE FROM admin_edit_mappings')
     await this._execute('DELETE FROM thread_map')
     await this._execute('DELETE FROM users')
     await this._execute('DELETE FROM settings')

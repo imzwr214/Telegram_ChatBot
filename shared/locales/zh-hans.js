@@ -575,7 +575,9 @@ const messages = {
   "webhook.ok": "OK",
   "webhook.internalServerError": "服务器内部错误",
   "store.api.requestFailed": "请求失败",
-  "store.auth.loginFailed": "登录失败"
+  "store.auth.loginFailed": "登录失败",
+  "bot.editSyncUnsupported": "该类型暂不支持同步编辑",
+  "bot.editSyncFailed": "同步编辑失败"
 };
 
 export default messages;

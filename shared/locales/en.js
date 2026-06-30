@@ -437,7 +437,9 @@ const messages = {
   "bot.cmd.panel": "[Admin] Open panel",
   "bot.cmd.filters": "[Admin] Show filter rules",
   "bot.cmd.addfilter": "[Admin] Add filter rule /addfilter <type> <value>",
-  "bot.cmd.delfilter": "[Admin] Delete filter rule /delfilter <index or id>"
+  "bot.cmd.delfilter": "[Admin] Delete filter rule /delfilter <index or id>",
+  "bot.editSyncUnsupported": "This message type does not support edit sync yet.",
+  "bot.editSyncFailed": "Failed to sync the edit."
 };
 
 export default messages;

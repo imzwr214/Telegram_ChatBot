@@ -22,6 +22,16 @@ CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY, user_id INTEGER NOT NULL, direction TEXT,
   content TEXT, message_type TEXT, telegram_message_id INTEGER, created_at TEXT
 );
+CREATE TABLE IF NOT EXISTS admin_edit_mappings (
+  id TEXT PRIMARY KEY,
+  admin_group_id TEXT NOT NULL,
+  admin_thread_id INTEGER,
+  admin_message_id INTEGER NOT NULL,
+  target_user_id INTEGER NOT NULL,
+  copied_user_message_id INTEGER NOT NULL,
+  message_type TEXT,
+  created_at TEXT
+);
 CREATE TABLE IF NOT EXISTS recent_convs (
   user_id INTEGER PRIMARY KEY, last_message TEXT, last_direction TEXT, last_at TEXT
 );
@@ -34,6 +44,7 @@ CREATE TABLE IF NOT EXISTS web_users (
 );
 CREATE INDEX IF NOT EXISTS idx_messages_user ON messages(user_id);
 CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_edit_mappings_admin_msg ON admin_edit_mappings(admin_group_id, admin_message_id);
 `
 
 export class D1Store {
@@ -182,6 +193,49 @@ export class D1Store {
 
     return true
   }
+  async saveAdminEditMapping(mapping) {
+    if (!mapping?.admin_group_id || mapping?.admin_message_id == null || !mapping?.target_user_id || !mapping?.copied_user_message_id) return false
+    const adminGroupId = String(mapping.admin_group_id)
+    const adminMessageId = Number(mapping.admin_message_id)
+    const id = `${adminGroupId}:${adminMessageId}`
+    const createdAt = mapping.created_at || new Date().toISOString()
+    await this.exec(
+      `INSERT INTO admin_edit_mappings(id,admin_group_id,admin_thread_id,admin_message_id,target_user_id,copied_user_message_id,message_type,created_at)
+       VALUES(?,?,?,?,?,?,?,?)
+       ON CONFLICT(admin_group_id, admin_message_id) DO UPDATE SET
+         admin_thread_id=excluded.admin_thread_id,
+         target_user_id=excluded.target_user_id,
+         copied_user_message_id=excluded.copied_user_message_id,
+         message_type=excluded.message_type`,
+      id,
+      adminGroupId,
+      mapping.admin_thread_id == null ? null : Number(mapping.admin_thread_id),
+      adminMessageId,
+      Number(mapping.target_user_id),
+      Number(mapping.copied_user_message_id),
+      String(mapping.message_type || 'other'),
+      createdAt,
+    )
+    return true
+  }
+  async getAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return null
+    return this.first(
+      'SELECT * FROM admin_edit_mappings WHERE admin_group_id=? AND admin_message_id=?',
+      String(adminGroupId),
+      Number(adminMessageId),
+    )
+  }
+  async deleteAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return false
+    await this.exec(
+      'DELETE FROM admin_edit_mappings WHERE admin_group_id=? AND admin_message_id=?',
+      String(adminGroupId),
+      Number(adminMessageId),
+    )
+    return true
+  }
+  async getAllAdminEditMappingsRaw() { return this.all('SELECT * FROM admin_edit_mappings') }
   async getMsgs(userId, limit = 50, offset = 0) {
     return this.all('SELECT * FROM messages WHERE user_id=? ORDER BY created_at ASC LIMIT ? OFFSET ?', userId, limit, offset)
   }
@@ -256,6 +310,7 @@ export class D1Store {
     await this.exec('DELETE FROM whitelist')
     await this.exec('DELETE FROM recent_convs')
     await this.exec('DELETE FROM messages')
+    await this.exec('DELETE FROM admin_edit_mappings')
     await this.exec('DELETE FROM thread_map')
     await this.exec('DELETE FROM users')
     await this.exec('DELETE FROM settings')

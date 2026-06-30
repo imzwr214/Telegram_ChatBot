@@ -411,7 +411,9 @@ const messages = {
   "bot.admin.menuHint": "請選擇要進入的管理選單。",
   "bot.admin.featureHint": "可在此快速切換機器人核心功能設定。",
   "bot.admin.listHint": "可在此查看統計、黑名單與使用者列表。",
-  "bot.admin.closed": "✅ 控制台已關閉，傳送 /panel 可重新開啟。"
+  "bot.admin.closed": "✅ 控制台已關閉，傳送 /panel 可重新開啟。",
+  "bot.editSyncUnsupported": "該類型暫不支援同步編輯",
+  "bot.editSyncFailed": "同步編輯失敗"
 };
 
 export default messages;

@@ -6,6 +6,7 @@ const BUSINESS_TABLES = {
   users: ['user_id', 'username', 'first_name', 'last_name', 'language_code', 'thread_id', 'is_verified', 'is_blocked', 'is_permanent_block', 'block_reason', 'blocked_by', 'created_at'],
   whitelist: ['user_id', 'reason', 'added_by', 'created_at'],
   messages: ['id', 'user_id', 'direction', 'content', 'message_type', 'telegram_message_id', 'created_at'],
+  admin_edit_mappings: ['id', 'admin_group_id', 'admin_thread_id', 'admin_message_id', 'target_user_id', 'copied_user_message_id', 'message_type', 'created_at'],
   recent_convs: ['user_id', 'last_message', 'last_direction', 'last_at'],
 }
 
@@ -37,6 +38,7 @@ function normalizeRecord(table, record) {
 function buildDeleteStatements() {
   return [
     'DELETE FROM recent_convs;',
+    'DELETE FROM admin_edit_mappings;',
     'DELETE FROM messages;',
     'DELETE FROM whitelist;',
     'DELETE FROM users;',
@@ -175,11 +177,12 @@ export async function exportBusinessDataSql(store, activeDb = 'kv', options = {}
   const mode = String(options?.mode || 'base64').toLowerCase()
   const password = String(options?.password || '')
 
-  const [settings, users, whitelist, messages, recentConvs] = await Promise.all([
+  const [settings, users, whitelist, messages, adminEditMappings, recentConvs] = await Promise.all([
     store.getAllSettings(),
     store.getAllUsersRaw(),
     store.getWhitelistRaw(),
     store.getAllMsgsRaw(),
+    typeof store.getAllAdminEditMappingsRaw === 'function' ? store.getAllAdminEditMappingsRaw() : [],
     store.getAllRecentRaw(),
   ])
 
@@ -188,6 +191,7 @@ export async function exportBusinessDataSql(store, activeDb = 'kv', options = {}
     users: (users || []).map((item) => normalizeRecord('users', item)),
     whitelist: (whitelist || []).map((item) => normalizeRecord('whitelist', item)),
     messages: (messages || []).map((item) => normalizeRecord('messages', item)),
+    admin_edit_mappings: (adminEditMappings || []).map((item) => normalizeRecord('admin_edit_mappings', item)),
     recent_convs: (recentConvs || []).map((item) => normalizeRecord('recent_convs', item)),
   }
 
@@ -205,6 +209,7 @@ export async function parseBusinessSql(sqlText, options = {}) {
     users: [],
     whitelist: [],
     messages: [],
+    admin_edit_mappings: [],
     recent_convs: [],
   }
 
@@ -246,6 +251,10 @@ async function restoreToKv(kvStore, records) {
 
   for (const item of records.messages) {
     await kvStore.kv.put(`msg:${item.user_id}:${item.id}`, JSON.stringify(item))
+  }
+
+  for (const item of records.admin_edit_mappings) {
+    await kvStore.saveAdminEditMapping(item)
   }
 
   for (const item of records.recent_convs) {
@@ -305,6 +314,10 @@ async function restoreToD1(d1Store, records) {
       item.telegram_message_id,
       item.created_at,
     )
+  }
+
+  for (const item of records.admin_edit_mappings) {
+    await d1Store.saveAdminEditMapping(item)
   }
 
   for (const item of records.recent_convs) {
@@ -372,6 +385,10 @@ async function restoreToPostgres(hyperdriveStore, records) {
       item.id, item.user_id, item.direction, item.content,
       item.message_type, item.telegram_message_id, item.created_at,
     )
+  }
+
+  for (const item of records.admin_edit_mappings) {
+    await hyperdriveStore.saveAdminEditMapping(item)
   }
 
   for (const item of records.recent_convs) {

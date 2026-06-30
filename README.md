@@ -1,5 +1,9 @@
 <h1 align="center">🤖 Telegram ChatBot</h1>
 
+## 编辑同步启用说明
+
+管理员在用户独立 topic 中发送给用户的消息，只有在当前版本部署后新发送的消息才会保存编辑映射。升级后请在 WebUI 重新设置一次 Webhook，使 Telegram 的 `allowed_updates` 包含 `edited_message`，否则 Telegram 不会推送编辑事件。
+
 <p align="center">
   ☁️ 面向 Cloudflare Pages 的 Telegram 双向消息机器人与 Web 管理后台
 </p>

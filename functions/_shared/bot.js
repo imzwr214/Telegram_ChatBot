@@ -72,6 +72,7 @@ function getInlineKbMsgDeleteSeconds(settings) {
 }
 
 const MESSAGE_REACTION_EMOJI = '✅';
+const CAPTION_EDITABLE_MESSAGE_TYPES = new Set(['photo', 'video', 'animation', 'audio', 'document', 'voice']);
 
 const ADMIN_NUMERIC_INPUT_FIELDS = {
   VERIFICATION_TIMEOUT: { min: 60, max: 900, unit: 's', labelKey: 'panel.timeout', defaultValue: 300 },
@@ -620,11 +621,92 @@ export async function processUpdate(update, env) {
     const tg  = new TG(settings.BOT_TOKEN);
     const ctx = { tg, db, kv: env.KV, settings, baseUrl: env.baseUrl || '', t, waitUntil: env.waitUntil };
     if (update.message)              await handleMsg(update.message, ctx);
+    else if (update.edited_message)  await handleEditedMsg(update.edited_message, ctx);
     else if (update.callback_query)  await handleCb(update.callback_query, ctx);
   } catch (e) { console.error('processUpdate:', e); }
 }
 
 // ── Message handler ───────────────────────────────────────────────────────────
+async function handleEditedMsg(msg, { tg, db, settings, t }) {
+  if (!msg) return;
+  const user = msg.from;
+  if (!user || user.is_bot) return;
+
+  const groupId = parseInt(settings.FORUM_GROUP_ID, 10);
+  const adminIds = parseAdminIds(settings.ADMIN_IDS);
+
+  if (!groupId || isNaN(groupId)) return;
+  if (msg.chat?.id !== groupId) return;
+  if (!msg.is_topic_message) return;
+  if (!adminIds.includes(user.id)) return;
+  if (msg.text?.startsWith('/')) return;
+
+  const mapping = await db.getAdminEditMapping(msg.chat.id, msg.message_id).catch((e) => {
+    console.error('get admin edit mapping failed:', e);
+    return null;
+  });
+  if (!mapping) return;
+
+  if (
+    mapping.admin_thread_id !== null &&
+    mapping.admin_thread_id !== undefined &&
+    String(mapping.admin_thread_id) !== String(msg.message_thread_id)
+  ) {
+    console.warn('admin edit mapping thread mismatch:', {
+      admin_group_id: msg.chat.id,
+      admin_message_id: msg.message_id,
+      mapping_thread_id: mapping.admin_thread_id,
+      edited_thread_id: msg.message_thread_id,
+    });
+    return;
+  }
+
+  const notifyEditSyncFailed = async (key, fallback) => {
+    await tg.sendMsg({
+      chatId: msg.chat.id,
+      threadId: msg.message_thread_id,
+      text: t(key, {}, fallback),
+    }).catch(() => {});
+  };
+
+  const hasCaptionField = Object.prototype.hasOwnProperty.call(msg, 'caption');
+  let res = null;
+  if (typeof msg.text === 'string') {
+    res = await tg.editMessageText({
+      chatId: mapping.target_user_id,
+      msgId: mapping.copied_user_message_id,
+      text: msg.text,
+      entities: msg.entities,
+      disableWebPagePreview: true,
+    }).catch((e) => {
+      console.error('sync edit text failed:', e);
+      return null;
+    });
+  } else if (
+    hasCaptionField ||
+    Array.isArray(msg.caption_entities) ||
+    CAPTION_EDITABLE_MESSAGE_TYPES.has(mapping.message_type || msgType(msg))
+  ) {
+    res = await tg.editMessageCaption({
+      chatId: mapping.target_user_id,
+      msgId: mapping.copied_user_message_id,
+      caption: msg.caption || '',
+      captionEntities: msg.caption_entities,
+    }).catch((e) => {
+      console.error('sync edit caption failed:', e);
+      return null;
+    });
+  } else {
+    await notifyEditSyncFailed('editSyncUnsupported', '该类型暂不支持同步编辑');
+    return;
+  }
+
+  if (!res?.ok) {
+    console.error('sync edit Telegram API failed:', res);
+    await notifyEditSyncFailed('editSyncFailed', '同步编辑失败');
+  }
+}
+
 async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
   if (!msg) return;
   const user = msg.from;
@@ -661,6 +743,18 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
     }
 
     await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
+
+    const mappingTask = db.saveAdminEditMapping({
+      admin_group_id: msg.chat.id,
+      admin_thread_id: msg.message_thread_id,
+      admin_message_id: msg.message_id,
+      target_user_id: target.user_id,
+      copied_user_message_id: forwardRes.result?.message_id,
+      message_type: msgType(msg),
+      created_at: new Date().toISOString(),
+    }).catch((e) => console.error('save admin edit mapping failed:', e));
+    if (waitUntil) waitUntil(mappingTask);
+    else await mappingTask;
 
     const recordTask = db.addMsg({
       userId: target.user_id,

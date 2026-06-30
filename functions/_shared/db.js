@@ -83,6 +83,10 @@ export class DB {
 
   async addMsg(opts) { return (await this._store()).addMsg(opts) }
   async updateMsgContentByTelegramMessageId(opts) { return (await this._store()).updateMsgContentByTelegramMessageId(opts) }
+  async saveAdminEditMapping(mapping) { return (await this._store()).saveAdminEditMapping(mapping) }
+  async getAdminEditMapping(adminGroupId, adminMessageId) { return (await this._store()).getAdminEditMapping(adminGroupId, adminMessageId) }
+  async deleteAdminEditMapping(adminGroupId, adminMessageId) { return (await this._store()).deleteAdminEditMapping(adminGroupId, adminMessageId) }
+  async getAllAdminEditMappingsRaw() { return (await this._store()).getAllAdminEditMappingsRaw() }
   async getMsgs(uid, lim, off) { return (await this._store()).getMsgs(uid, lim, off) }
   async getMsgsSince(uid, since, lim) { return (await this._store()).getMsgsSince(uid, since, lim) }
   async getRecentConvs(lim) { return (await this._store()).getRecentConvs(lim) }

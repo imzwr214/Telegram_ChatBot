@@ -333,6 +333,50 @@ export class KVStore {
 
     return updated
   }
+  _editMapKey(adminGroupId, adminMessageId) {
+    return `editmap:${adminGroupId}:${adminMessageId}`
+  }
+  async saveAdminEditMapping(mapping) {
+    if (!mapping?.admin_group_id || mapping?.admin_message_id == null || !mapping?.target_user_id || !mapping?.copied_user_message_id) return false
+    const record = {
+      admin_group_id: String(mapping.admin_group_id),
+      admin_thread_id: mapping.admin_thread_id == null ? null : Number(mapping.admin_thread_id),
+      admin_message_id: Number(mapping.admin_message_id),
+      target_user_id: Number(mapping.target_user_id),
+      copied_user_message_id: Number(mapping.copied_user_message_id),
+      message_type: String(mapping.message_type || 'other'),
+      created_at: mapping.created_at || new Date().toISOString(),
+    }
+    await this.kv.put(this._editMapKey(record.admin_group_id, record.admin_message_id), JSON.stringify(record))
+    return true
+  }
+  async getAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return null
+    const raw = await this.kv.get(this._editMapKey(String(adminGroupId), adminMessageId))
+    if (!raw) return null
+    try {
+      return JSON.parse(raw)
+    } catch {
+      return null
+    }
+  }
+  async deleteAdminEditMapping(adminGroupId, adminMessageId) {
+    if (!adminGroupId || adminMessageId == null) return false
+    await this.kv.delete(this._editMapKey(String(adminGroupId), adminMessageId))
+    return true
+  }
+  async getAllAdminEditMappingsRaw() {
+    return (await Promise.all((await kvListAll(this.kv, 'editmap:')).map(k =>
+      this.kv.get(k.name).then(d => {
+        if (!d) return null
+        try {
+          return JSON.parse(d)
+        } catch {
+          return null
+        }
+      }),
+    ))).filter(Boolean)
+  }
   async getMsgs(userId, limit = 50, offset = 0) {
     const msgs = (await Promise.all((await kvListAll(this.kv, `msg:${userId}:`)).map(k => this.kv.get(k.name).then(d => d ? JSON.parse(d) : null)))).filter(Boolean)
     msgs.sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
@@ -477,6 +521,7 @@ export class KVStore {
       'username:',
       'whitelist:',
       'msg:',
+      'editmap:',
       'recent:',
       'thread:',
       'verify:',
