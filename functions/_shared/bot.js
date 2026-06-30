@@ -707,6 +707,86 @@ async function handleEditedMsg(msg, { tg, db, settings, t }) {
   }
 }
 
+function getSlashCommand(msg) {
+  if (typeof msg?.text !== 'string' || !msg.text.startsWith('/')) return '';
+  const [cmdFull] = msg.text.trim().split(/\s+/, 1);
+  return (cmdFull || '').split('@')[0].slice(1).toLowerCase();
+}
+
+async function sendTopicNotice(tg, msg, text) {
+  if (!text) return;
+  await tg.sendMsg({
+    chatId: msg.chat.id,
+    threadId: msg.message_thread_id,
+    text,
+  }).catch(() => {});
+}
+
+async function handleAdminDeleteCommand(msg, { tg, db, t }) {
+  if (getSlashCommand(msg) !== 'del') return false;
+
+  const replied = msg.reply_to_message;
+  if (!replied?.message_id) {
+    await sendTopicNotice(tg, msg, t(
+      'deleteSyncReplyRequired',
+      {},
+      '请回复要删除的管理员消息并发送 /del'
+    ));
+    return true;
+  }
+
+  const mapping = await db.getAdminEditMapping(msg.chat.id, replied.message_id).catch((e) => {
+    console.error('get admin delete mapping failed:', e);
+    return null;
+  });
+  if (!mapping) {
+    await sendTopicNotice(tg, msg, t(
+      'deleteSyncMappingMissing',
+      {},
+      '未找到这条消息的同步记录'
+    ));
+    return true;
+  }
+
+  if (
+    mapping.admin_thread_id !== null &&
+    mapping.admin_thread_id !== undefined &&
+    String(mapping.admin_thread_id) !== String(msg.message_thread_id)
+  ) {
+    console.warn('admin delete mapping thread mismatch:', {
+      admin_group_id: msg.chat.id,
+      admin_message_id: replied.message_id,
+      mapping_thread_id: mapping.admin_thread_id,
+      command_thread_id: msg.message_thread_id,
+    });
+    return true;
+  }
+
+  const res = await tg.deleteMsg({
+    chatId: mapping.target_user_id,
+    msgId: mapping.copied_user_message_id,
+  }).catch((e) => {
+    console.error('sync delete user message failed:', e);
+    return null;
+  });
+
+  if (!res?.ok) {
+    console.error('sync delete Telegram API failed:', res);
+    await sendTopicNotice(tg, msg, t(
+      'deleteSyncFailed',
+      {},
+      '删除用户侧消息失败'
+    ));
+    return true;
+  }
+
+  await db.deleteAdminEditMapping(msg.chat.id, replied.message_id)
+    .catch((e) => console.error('delete admin edit mapping failed:', e));
+  await tg.deleteMsg({ chatId: msg.chat.id, msgId: msg.message_id }).catch(() => {});
+  await tg.deleteMsg({ chatId: msg.chat.id, msgId: replied.message_id }).catch(() => {});
+  return true;
+}
+
 async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
   if (!msg) return;
   const user = msg.from;
@@ -718,6 +798,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
   // ── Group topic: admin → user forwarding ──────────────────────────────────
   if (msg.chat.id === groupId && msg.is_topic_message) {
     if (!adminIds.includes(user.id)) return; // only admins' replies get forwarded
+    if (await handleAdminDeleteCommand(msg, { tg, db, t })) return;
     if (msg.text?.startsWith('/')) return;   // avoid accidental command forwarding
     const target = await db.getUserByThread(msg.message_thread_id);
     if (!target) return;
