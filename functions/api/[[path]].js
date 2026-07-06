@@ -242,7 +242,7 @@ export async function onRequest({ request, env }) {
           ? normalizeBotLocale(body[key])
           : String(body[key]);
         await db.setSetting(key, value);
-        if (key === 'BOT_TOKEN' || key === 'BOT_LOCALE') shouldRefreshCommands = true;
+        if (['BOT_TOKEN', 'BOT_LOCALE', 'ADMIN_IDS', 'FORUM_GROUP_ID'].includes(key)) shouldRefreshCommands = true;
       }
 
       const nextBotToken = body.BOT_TOKEN === undefined ? previousBotToken : String(body.BOT_TOKEN || '');
