@@ -258,7 +258,7 @@ export async function onRequest({ request, env }) {
         try {
           const latest = await db.getAllSettings();
           if (latest.BOT_TOKEN) {
-            await setupCommands(new TG(latest.BOT_TOKEN), latest.BOT_LOCALE);
+            await setupCommands(new TG(latest.BOT_TOKEN), latest);
           }
         } catch (e) {
           console.error('refresh commands after settings save failed:', e);
@@ -290,8 +290,30 @@ export async function onRequest({ request, env }) {
       // Persist webhook URL so the UI can display it
       await db.setSetting('WEBHOOK_URL', webhookUrl);
       // Setup bot commands
-      await setupCommands(tg, settings.BOT_LOCALE).catch(console.error);
+      await setupCommands(tg, await db.getAllSettings()).catch(console.error);
       return j({ ok: true, message: t('settings.webhookSetupSuccess') });
+    } catch (e) {
+      return err(t('settings.setupFailed', { error: e?.message || '' }), 500);
+    }
+  }
+
+  if (path === '/settings/restart-bot' && request.method === 'POST') {
+    try {
+      const settings = await db.getAllSettings();
+      if (!settings.BOT_TOKEN) return err(t('settings.botTokenRequired'), 400);
+      if (!settings.WEBHOOK_URL) return err(t('settings.missingWebhookUrl'), 400);
+
+      const tg = new TG(settings.BOT_TOKEN);
+      let secret = settings.WEBHOOK_SECRET;
+      if (!secret) {
+        secret = genToken(32);
+        await db.setSetting('WEBHOOK_SECRET', secret);
+      }
+
+      const res = await tg.setWebhook({ url: settings.WEBHOOK_URL, secret });
+      if (!res.ok) return err(t('settings.setupFailed', { error: res.description }));
+      await setupCommands(tg, await db.getAllSettings()).catch(console.error);
+      return j({ ok: true, message: t('settings.botRestartSuccess') });
     } catch (e) {
       return err(t('settings.setupFailed', { error: e?.message || '' }), 500);
     }

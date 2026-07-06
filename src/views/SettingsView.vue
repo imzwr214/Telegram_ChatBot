@@ -145,6 +145,7 @@
                 <div class="row-g">
                   <input v-model="webhookUrl" :placeholder="t('settings.webhook.placeholder')" />
                   <button class="btn-primary btn-sm" @click="setWebhook" :disabled="settingWh">{{ settingWh ? '…' : t('settings.webhookSet') }}</button>
+                  <button class="btn-ghost btn-sm" @click="restartBot" :disabled="restartingBot">{{ restartingBot ? '…' : t('settings.botRestart') }}</button>
                 </div>
                 <div v-if="whResult" class="form-hint" :class="whResult.ok ? 'text-success' : 'text-danger'">
                   {{ whResult.ok ? whResult.message : whResult.err }}
@@ -510,7 +511,7 @@ const form = ref({})
 const activeSection = ref('bot')
 const loading = ref(true), saving = ref(false), saved = ref(false), saveErr = ref('')
 const testingTok = ref(false), tokResult = ref(null)
-const webhookUrl = ref(''), settingWh = ref(false), whResult = ref(null)
+const webhookUrl = ref(''), settingWh = ref(false), restartingBot = ref(false), whResult = ref(null)
 const chatQuery = ref(''), resolvingCustom = ref(false), customInfo = ref(null)
 const resolvingGroup = ref(false), groupInfo = ref(null), groupErr = ref('')
 const newAdminId = ref('')
@@ -834,6 +835,18 @@ async function setWebhook() {
     whResult.value = { ok: false, err: e.message }
   } finally {
     settingWh.value = false
+  }
+}
+
+async function restartBot() {
+  restartingBot.value = true
+  whResult.value = null
+  try {
+    whResult.value = await api.post('/api/settings/restart-bot')
+  } catch (e) {
+    whResult.value = { ok: false, err: e.message }
+  } finally {
+    restartingBot.value = false
   }
 }
 

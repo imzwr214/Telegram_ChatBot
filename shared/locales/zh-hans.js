@@ -257,6 +257,7 @@ const messages = {
   "settings.webhookUrl": "Webhook URL",
   "settings.webhook.placeholder": "https://xxx.pages.dev/webhook",
   "settings.webhookSet": "设置",
+  "settings.botRestart": "重启机器人",
   "settings.webhookHint": "设置 Webhook 时会自动更新 Bot 命令列表",
   "settings.verifyEnable": "启用验证",
   "settings.verifyEnableHint": "新用户首次发消息须通过验证",
@@ -547,6 +548,7 @@ const messages = {
   "api.settings.missingWebhookUrl": "缺少 webhookUrl",
   "api.settings.setupFailed": "设置失败: {error}",
   "api.settings.webhookSetupSuccess": "Webhook 设置成功，命令已更新",
+  "api.settings.botRestartSuccess": "机器人重启成功，Webhook 和命令菜单已刷新",
   "api.settings.missingToken": "缺少 token",
   "api.settings.invalidToken": "Token 无效: {error}",
   "api.settings.testFailed": "测试失败",
@@ -577,7 +579,12 @@ const messages = {
   "store.api.requestFailed": "请求失败",
   "store.auth.loginFailed": "登录失败",
   "bot.editSyncUnsupported": "该类型暂不支持同步编辑",
-  "bot.editSyncFailed": "同步编辑失败"
+  "bot.editSyncFailed": "同步编辑失败",
+  "bot.cmd.del": "[管理] 删除当前回复消息",
+  "bot.admin.restart": "刷新机器人",
+  "bot.admin.restartOk": "机器人已重启",
+  "bot.admin.restartFailed": "重启失败：{error}",
+  "bot.admin.restartMissingWebhook": "缺少 Webhook URL，先在后台设置 Webhook",
 };
 
 export default messages;

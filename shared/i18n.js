@@ -44,7 +44,7 @@ export function getBotCommands(locale) {
     { command: 'help', description: t('bot.cmd.help') },
     { command: 'status', description: t('bot.cmd.status') },
   ]
-  const adminCmds = [
+  const adminPrivateCmds = [
     ...userCmds,
     { command: 'stats', description: t('bot.cmd.stats') },
     { command: 'ban', description: t('bot.cmd.ban') },
@@ -57,5 +57,8 @@ export function getBotCommands(locale) {
     { command: 'addfilter', description: t('bot.cmd.addfilter') },
     { command: 'delfilter', description: t('bot.cmd.delfilter') },
   ]
-  return { userCmds, adminCmds }
+  const adminGroupCmds = [
+    { command: 'del', description: t('bot.cmd.del') },
+  ]
+  return { userCmds, adminCmds: adminPrivateCmds, adminPrivateCmds, adminGroupCmds }
 }

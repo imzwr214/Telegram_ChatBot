@@ -257,6 +257,7 @@ const messages = {
   "settings.webhookUrl": "Webhook URL",
   "settings.webhook.placeholder": "https://xxx.pages.dev/webhook",
   "settings.webhookSet": "Set",
+  "settings.botRestart": "Restart bot",
   "settings.webhookHint": "Setting webhook will refresh bot commands automatically",
   "settings.verifyEnable": "Enable verification",
   "settings.verifyEnableHint": "New users must pass verification on first message",
@@ -374,6 +375,7 @@ const messages = {
   "api.settings.missingWebhookUrl": "Missing webhookUrl",
   "api.settings.setupFailed": "Setup failed: {error}",
   "api.settings.webhookSetupSuccess": "Webhook set successfully, commands updated",
+  "api.settings.botRestartSuccess": "Bot restarted. Webhook and command menu refreshed.",
   "api.settings.missingToken": "Missing token",
   "api.settings.invalidToken": "Invalid token: {error}",
   "api.settings.testFailed": "Test failed",
@@ -439,7 +441,12 @@ const messages = {
   "bot.cmd.addfilter": "[Admin] Add filter rule /addfilter <type> <value>",
   "bot.cmd.delfilter": "[Admin] Delete filter rule /delfilter <index or id>",
   "bot.editSyncUnsupported": "This message type does not support edit sync yet.",
-  "bot.editSyncFailed": "Failed to sync the edit."
+  "bot.editSyncFailed": "Failed to sync the edit.",
+  "bot.cmd.del": "[Admin] Delete the replied message",
+  "bot.admin.restart": "Refresh bot",
+  "bot.admin.restartOk": "Bot restarted",
+  "bot.admin.restartFailed": "Restart failed: {error}",
+  "bot.admin.restartMissingWebhook": "Webhook URL is missing. Set the webhook in the dashboard first."
 };
 
 export default messages;

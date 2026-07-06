@@ -244,6 +244,7 @@ const messages = {
   "settings.add": "+ 新增",
   "settings.adminHint": "管理員可在私聊查看控制台，並在話題中使用管理按鈕",
   "settings.webhookSet": "設定",
+  "settings.botRestart": "重啟機器人",
   "settings.webhookHint": "設定 Webhook 時會自動更新 Bot 指令列表",
   "settings.verifyEnable": "啟用驗證",
   "settings.verifyEnableHint": "新使用者首次發訊息必須通過驗證",
@@ -359,6 +360,7 @@ const messages = {
   "api.settings.missingWebhookUrl": "缺少 webhookUrl",
   "api.settings.setupFailed": "設定失敗: {error}",
   "api.settings.webhookSetupSuccess": "Webhook 設定成功，命令已更新",
+  "api.settings.botRestartSuccess": "機器人重啟成功，Webhook 與命令選單已刷新",
   "api.settings.missingToken": "缺少 token",
   "api.settings.invalidToken": "Token 無效: {error}",
   "api.settings.testFailed": "測試失敗",
@@ -413,7 +415,12 @@ const messages = {
   "bot.admin.listHint": "可在此查看統計、黑名單與使用者列表。",
   "bot.admin.closed": "✅ 控制台已關閉，傳送 /panel 可重新開啟。",
   "bot.editSyncUnsupported": "該類型暫不支援同步編輯",
-  "bot.editSyncFailed": "同步編輯失敗"
+  "bot.editSyncFailed": "同步編輯失敗",
+  "bot.cmd.del": "[管理] 刪除目前回覆訊息",
+  "bot.admin.restart": "刷新機器人",
+  "bot.admin.restartOk": "機器人已重啟",
+  "bot.admin.restartFailed": "重啟失敗：{error}",
+  "bot.admin.restartMissingWebhook": "缺少 Webhook URL，請先在後台設定 Webhook"
 };
 
 export default messages;

@@ -560,6 +560,9 @@ function adminMainMenuKb(t) {
       { text: t('admin.menu.filters'), callback_data: 'adm:mf' },
     ],
     [
+      { text: t('admin.restart'), callback_data: 'adm:restart' },
+    ],
+    [
       { text: t('admin.close'), callback_data: 'adm:close' },
     ],
   ];
@@ -601,10 +604,26 @@ function userMainMenuKb(t) {
 
 // ── Commands setup ────────────────────────────────────────────────────────────
 export async function setupCommands(tg, locale = 'zh-hans') {
-  const normalized = normalizeBotLocale(locale)
-  const { userCmds, adminCmds } = getBotCommands(normalized)
+  const settings = locale && typeof locale === 'object' ? locale : null
+  const normalized = normalizeBotLocale(settings?.BOT_LOCALE || locale)
+  const { userCmds, adminPrivateCmds, adminGroupCmds } = getBotCommands(normalized)
+  const adminIds = parseAdminIds(settings?.ADMIN_IDS)
+  const groupId = parseInt(settings?.FORUM_GROUP_ID || '', 10)
+
   await tg.setMyCommands({ commands: userCmds })
-  await tg.setMyCommands({ commands: adminCmds, scope: { type: 'all_private_chats' } })
+  await tg.deleteMyCommands({ scope: { type: 'all_private_chats' } }).catch(() => {})
+  for (const adminId of adminIds) {
+    await tg.setMyCommands({
+      commands: adminPrivateCmds,
+      scope: { type: 'chat', chat_id: adminId },
+    })
+  }
+  if (groupId && !Number.isNaN(groupId)) {
+    await tg.setMyCommands({
+      commands: adminGroupCmds,
+      scope: { type: 'chat', chat_id: groupId },
+    })
+  }
   await tg.setChatMenuButton({ menuButton: { type: 'commands' } })
 }
 
@@ -1700,6 +1719,36 @@ async function handleAdmCb(q, action, { tg, db, kv, settings, chatId, msgId, adm
       kb: [],
     });
     await tg.answerCb({ id: q.id }).catch(() => {});
+    return;
+  }
+
+  if (action === 'restart') {
+    const latest = await db.getAllSettings();
+    const webhookUrl = String(latest.WEBHOOK_URL || '').trim();
+    if (!webhookUrl) {
+      await tg.answerCb({ id: q.id, text: t('admin.restartMissingWebhook'), alert: true });
+      return;
+    }
+
+    let secret = String(latest.WEBHOOK_SECRET || '').trim();
+    if (!secret) {
+      secret = `${randId()}${randId().slice(0, 8)}`;
+      await db.setSetting('WEBHOOK_SECRET', secret);
+    }
+
+    const res = await tg.setWebhook({ url: webhookUrl, secret });
+    if (!res?.ok) {
+      await tg.answerCb({
+        id: q.id,
+        text: t('admin.restartFailed', { error: res?.description || '' }),
+        alert: true,
+      });
+      return;
+    }
+
+    await setupCommands(tg, latest);
+    await openAdminHome();
+    await tg.answerCb({ id: q.id, text: t('admin.restartOk') });
     return;
   }
 
