@@ -8,6 +8,18 @@ import { resolveActiveDb, autoRepairDb, switchDbStore, syncDbData } from './db-r
 
 export { DEFAULT_SETTINGS }
 
+// Time-limited D1 maintenance gate for a safe KV-to-D1 cutover.
+export async function isMigrationPaused(d1) {
+  if (!d1) return false
+  try {
+    const row = await d1.prepare("SELECT value FROM settings WHERE key='__KV_MIGRATION_PAUSE_UNTIL'").first()
+    return Number(row?.value || 0) > Date.now()
+  } catch (e) {
+    if (/no such table/i.test(String(e))) return false
+    throw e
+  }
+}
+
 export class DB {
   constructor(kv, d1 = null, hyperdrive = null) {
     this.kv = kv
@@ -34,8 +46,10 @@ export class DB {
       this._activeStore = this._hyperdrive
     } else if (active === 'd1' && this._d1) {
       this._activeStore = this._d1
-    } else {
+    } else if (active === 'kv') {
       this._activeStore = this._kv
+    } else {
+      throw new Error('Active database is not bound: ' + active)
     }
     return this._activeStore
   }

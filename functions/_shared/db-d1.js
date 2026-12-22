@@ -47,6 +47,8 @@ CREATE INDEX IF NOT EXISTS idx_messages_created ON messages(created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_admin_edit_mappings_admin_msg ON admin_edit_mappings(admin_group_id, admin_message_id);
 `
 
+const schemaReady = new WeakSet()
+
 export class D1Store {
   constructor(d1) { this.d1 = d1 }
 
@@ -84,7 +86,11 @@ export class D1Store {
          username=COALESCE(excluded.username,username),
          first_name=COALESCE(excluded.first_name,first_name),
          last_name=COALESCE(excluded.last_name,last_name),
-         language_code=COALESCE(excluded.language_code,language_code)`,
+         language_code=COALESCE(excluded.language_code,language_code)
+        WHERE username IS NOT COALESCE(excluded.username,username)
+           OR first_name IS NOT COALESCE(excluded.first_name,first_name)
+           OR last_name IS NOT COALESCE(excluded.last_name,last_name)
+           OR language_code IS NOT COALESCE(excluded.language_code,language_code)`,
       u.user_id, u.username || null, u.first_name || null, u.last_name || null,
       u.language_code || null, u.thread_id || null, u.created_at || new Date().toISOString()
     )
@@ -318,8 +324,9 @@ export class D1Store {
   }
 
   async initSchema() {
-    for (const stmt of D1_SCHEMA.split(';').map(s => s.trim()).filter(Boolean)) {
-      await this.exec(stmt)
-    }
+    if (schemaReady.has(this.d1)) return
+    const statements = D1_SCHEMA.split(';').map(s => s.trim()).filter(Boolean)
+    await this.d1.batch(statements.map(stmt => this.d1.prepare(stmt)))
+    schemaReady.add(this.d1)
   }
 }

@@ -115,8 +115,8 @@ export class KVStore {
     const cached = this._cacheGet(ck)
     if (cached !== undefined) return cached
     const v = await this.kv.get(ck)
-    // Negative cache for null/empty
-    if (v === null || v === undefined || v === '') {
+    // Empty settings are valid, not missing keys.
+    if (v === null || v === undefined) {
       this._cacheSet(ck, null, this.negativeCacheTtlMs)
       return null
     }
@@ -155,10 +155,15 @@ export class KVStore {
   async upsertUser(u) {
     const ex = await this.getUser(u.user_id)
     const rec = { ...ex, ...u, created_at: ex?.created_at || new Date().toISOString() }
-    await this.kv.put(`user:${u.user_id}`, JSON.stringify(rec))
-    this._cacheSet(`user:${u.user_id}`, rec)
-    if (u.username) await this.kv.put(`username:${u.username.toLowerCase()}`, String(u.user_id))
-    _invalidateListsContaining('user:')
+    if (!ex || Object.keys(rec).some(key => rec[key] !== ex[key])) {
+      await this.kv.put(`user:${u.user_id}`, JSON.stringify(rec))
+      this._cacheSet(`user:${u.user_id}`, rec)
+      _invalidateListsContaining('user:')
+    }
+    if (u.username) {
+      const key = `username:${u.username.toLowerCase()}`
+      if (await this.kv.get(key) !== String(u.user_id)) await this.kv.put(key, String(u.user_id))
+    }
   }
   async setUserThread(userId, threadId) {
     const u = await this.getUser(userId)
@@ -239,7 +244,13 @@ export class KVStore {
     return { users: all.slice(start, start + pageSize), total: all.length }
   }
   async getAllUsersRaw() {
-    return (await Promise.all((await kvListAll(this.kv, 'user:')).map(k => this.kv.get(k.name).then(d => d ? JSON.parse(d) : null)))).filter(Boolean)
+    const keys = (await kvListAll(this.kv, 'user:')).map(k => k.name)
+    const records = []
+    for (let i = 0; i < keys.length; i += 100) {
+      const values = await this.kv.get(keys.slice(i, i + 100), { type: 'json' })
+      for (const value of values.values()) if (value) records.push(value)
+    }
+    return records
   }
 
   // Whitelist

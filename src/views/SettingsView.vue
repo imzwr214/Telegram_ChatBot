@@ -856,7 +856,7 @@ async function switchDb(target, sync = true) {
   const targetLabel = target === 'hyperdrive' ? t('settings.storage.hyperdriveShort')
     : target === 'd1' ? t('settings.storage.d1Short') : t('settings.storage.kvShort')
   try {
-    await api.post('/api/settings/db/switch', { target, sync })
+    await api.post('/api/settings/db/switch', { target, sync }, { timeout: 5 * 60 * 1000 })
     dbInfo.value.active = target
     writeLocalCache(SETTINGS_DB_CACHE_KEY, dbInfo.value)
     dbMsg.value = t('settings.storage.switched', { target: targetLabel })

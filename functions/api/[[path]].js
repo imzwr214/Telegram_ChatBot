@@ -1,5 +1,6 @@
 // functions/api/[[path]].js
-import { DB } from '../_shared/db.js';
+import { DB, isMigrationPaused } from '../_shared/db.js';
+import { migrateKvToD1 } from '../_shared/db-migrate.js';
 import { TG } from '../_shared/tg.js';
 import { CORS, j, err, hashPw, verifyPw, createSession, getSession, delSession, extractToken, genToken } from '../_shared/auth.js';
 import { verifyTOTP, generateTOTPSecret } from '../_shared/totp.js';
@@ -16,6 +17,11 @@ export async function onRequest({ request, env }) {
     return err(t('kvNotBound'), 500);
   }
 
+  if (await isMigrationPaused(env.D1)) {
+    return new Response(JSON.stringify({ error: 'Temporarily unavailable' }), {
+      status: 503, headers: { ...CORS, 'Content-Type': 'application/json', 'Retry-After': '60' },
+    });
+  }
   const db = new DB(env.KV, env.D1 || null, env.HYPERDRIVE || null);
   await db.autoRepair();
   await db.ensureDefaultAdmin();
@@ -346,7 +352,12 @@ export async function onRequest({ request, env }) {
       if (target === 'd1' && !env.D1) return err(t('settings.d1NotBound'), 400);
       if (target === 'hyperdrive' && !env.HYPERDRIVE) return err(t('settings.hyperdriveNotBound'), 400);
 
+      if (!webUser.is_admin) return err(t('auth.unauthorized'), 403);
       const current = await db.getActiveDb();
+      if (sync && current === 'kv' && target === 'd1') {
+        const counts = await migrateKvToD1(env.KV, env.D1, webUser.id);
+        return j({ ok: true, active: 'd1', counts });
+      }
       if (sync && current !== target) await db.syncData(current, target);
 
       await db.switchDb(target);

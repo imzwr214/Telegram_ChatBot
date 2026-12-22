@@ -39,10 +39,12 @@ export async function autoRepairDb({ kv, kvStore, d1Store, hyperdriveStore }, fo
   localAutoRepairAt = now
 
   try {
-    if (!force) {
-      const last = await kv.get('db:auto_repair:last')
-      if (last && now - Number(last) < AUTO_REPAIR_INTERVAL_MS) return
-    }
+    const active = await resolveActiveDb({ kv, d1Store, hyperdriveStore })
+    const store = active === 'd1' ? d1Store : active === 'hyperdrive' ? hyperdriveStore : kvStore
+    if (!store) throw new Error('Active database is not bound')
+    const marker = '__AUTO_REPAIR_LAST'
+    const last = active === 'kv' ? await kv.get('db:auto_repair:last') : await store.getSetting(marker)
+    if (!force && last && now - Number(last) < AUTO_REPAIR_INTERVAL_MS) return
 
     if (d1Store) {
       await d1Store.initSchema()
@@ -53,27 +55,27 @@ export async function autoRepairDb({ kv, kvStore, d1Store, hyperdriveStore }, fo
       await hyperdriveStore.initSchema()
     }
 
-    for (const [key, defVal] of Object.entries(DEFAULT_SETTINGS)) {
-      const vKv = await kvStore.getSetting(key)
-      if (vKv === null) await kvStore.setSetting(key, defVal)
-      if (d1Store) {
-        const vD1 = await d1Store.getSetting(key)
-        if (vD1 === null) await d1Store.setSetting(key, defVal)
+    const settings = Object.entries(DEFAULT_SETTINGS).filter(([key]) => key !== 'ACTIVE_DB')
+    if (active === 'kv') {
+      const current = await kv.get(settings.map(([key]) => `setting:${key}`), { type: 'text' })
+      for (const [key, defVal] of settings) {
+        if (current.get(`setting:${key}`) == null) await kvStore.setSetting(key, defVal)
       }
-      if (hyperdriveStore) {
-        const vHd = await hyperdriveStore.getSetting(key)
-        if (vHd === null) await hyperdriveStore.setSetting(key, defVal)
-      }
+    } else if (active === 'd1') {
+      const existing = new Set((await d1Store.all('SELECT key FROM settings')).map(r => r.key))
+      for (const [key, defVal] of settings) if (!existing.has(key)) await d1Store.setSetting(key, defVal)
+    } else {
+      for (const [key, defVal] of settings) if (await store.getSetting(key) === null) await store.setSetting(key, defVal)
     }
 
-    if (d1Store) {
-      await d1Store.exec('UPDATE users SET is_verified=COALESCE(is_verified,0), is_blocked=COALESCE(is_blocked,0), is_permanent_block=COALESCE(is_permanent_block,0)')
-      await d1Store.exec('DELETE FROM thread_map WHERE user_id NOT IN (SELECT user_id FROM users)')
-      await d1Store.exec('INSERT OR REPLACE INTO thread_map(thread_id,user_id) SELECT thread_id,user_id FROM users WHERE thread_id IS NOT NULL')
+    if (active === 'd1') {
+      await d1Store.exec('UPDATE users SET is_verified=COALESCE(is_verified,0), is_blocked=COALESCE(is_blocked,0), is_permanent_block=COALESCE(is_permanent_block,0) WHERE is_verified IS NULL OR is_blocked IS NULL OR is_permanent_block IS NULL')
+      await d1Store.exec('DELETE FROM thread_map WHERE NOT EXISTS (SELECT 1 FROM users WHERE users.user_id=thread_map.user_id AND users.thread_id=thread_map.thread_id)')
+      await d1Store.exec('INSERT INTO thread_map(thread_id,user_id) SELECT u.thread_id,u.user_id FROM users u WHERE u.thread_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM thread_map t WHERE t.thread_id=u.thread_id AND t.user_id=u.user_id) ON CONFLICT(thread_id) DO UPDATE SET user_id=excluded.user_id')
     }
 
     // Hyperdrive: ensure data consistency
-    if (hyperdriveStore) {
+    if (active === 'hyperdrive') {
       if (hyperdriveStore.dbType === 'postgres') {
         await hyperdriveStore.exec(
           "UPDATE users SET is_verified=COALESCE(is_verified,0), is_blocked=COALESCE(is_blocked,0), is_permanent_block=COALESCE(is_permanent_block,0) WHERE is_verified IS NULL OR is_blocked IS NULL OR is_permanent_block IS NULL",
@@ -94,14 +96,18 @@ export async function autoRepairDb({ kv, kvStore, d1Store, hyperdriveStore }, fo
       }
     }
 
-    if (!d1Store && !hyperdriveStore) {
+    if (active === 'kv') {
       const users = await kvStore.getAllUsersRaw()
-      for (const u of users) {
-        if (u?.thread_id) await kv.put(`thread:${u.thread_id}`, String(u.user_id))
+      const expected = new Map(users.filter(u => u?.thread_id).map(u => [`thread:${u.thread_id}`, String(u.user_id)]))
+      const keys = [...expected.keys()]
+      for (let i = 0; i < keys.length; i += 100) {
+        const current = await kv.get(keys.slice(i, i + 100), { type: 'text' })
+        for (const [key, value] of current) if (value !== expected.get(key)) await kv.put(key, expected.get(key))
       }
     }
 
-    await kv.put('db:auto_repair:last', String(now), { expirationTtl: 86400 })
+    if (active === 'kv') await kv.put('db:auto_repair:last', String(now), { expirationTtl: 86400 })
+    else await store.setSetting(marker, String(now))
   } catch (e) {
     console.error('autoRepair:', e)
   }
@@ -144,7 +150,22 @@ export async function syncDbData({ kvStore, d1Store, hyperdriveStore }, from, to
   for (const [k, v] of Object.entries(settings)) await dst.setSetting(k, v)
 
   // Users
-  for (const u of await src.getAllUsersRaw()) await dst.upsertUser(u)
+  for (const u of await src.getAllUsersRaw()) {
+    if (to === 'd1') {
+      // A migration must preserve verification and moderation state.
+      await d1Store.exec(
+        `INSERT INTO users(user_id,username,first_name,last_name,language_code,thread_id,is_verified,is_blocked,is_permanent_block,block_reason,blocked_by,created_at)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(user_id) DO UPDATE SET username=excluded.username,first_name=excluded.first_name,last_name=excluded.last_name,
+           language_code=excluded.language_code,thread_id=excluded.thread_id,is_verified=excluded.is_verified,is_blocked=excluded.is_blocked,
+           is_permanent_block=excluded.is_permanent_block,block_reason=excluded.block_reason,blocked_by=excluded.blocked_by,created_at=excluded.created_at`,
+        u.user_id, u.username ?? null, u.first_name ?? null, u.last_name ?? null, u.language_code ?? null,
+        u.thread_id ?? null, Number(u.is_verified) ? 1 : 0, Number(u.is_blocked) ? 1 : 0,
+        Number(u.is_permanent_block) ? 1 : 0, u.block_reason ?? null, u.blocked_by ?? null, u.created_at || new Date().toISOString(),
+      )
+      if (u.thread_id) await d1Store.exec('INSERT OR REPLACE INTO thread_map(thread_id,user_id) VALUES(?,?)', u.thread_id, u.user_id)
+    } else await dst.upsertUser(u)
+  }
 
   // Whitelist
   const wl = await src.getWhitelistRaw()

@@ -1,5 +1,5 @@
 // functions/webhook.js
-import { DB } from './_shared/db.js';
+import { DB, isMigrationPaused } from './_shared/db.js';
 import { processUpdate } from './_shared/bot.js';
 import { createT, normalizeLocale } from '../shared/i18n.js';
 
@@ -9,9 +9,10 @@ export async function onRequestPost(context) {
     const earlyT = createT('zh-hans');
     if (!env.KV) return new Response(earlyT('webhook.kvNotBound'), { status: 500 });
 
+    if (await isMigrationPaused(env.D1)) {
+      return new Response('Temporarily unavailable', { status: 503, headers: { 'Retry-After': '60' } });
+    }
     const db = new DB(env.KV, env.D1 || null, env.HYPERDRIVE || null);
-    await db.autoRepair();
-    await db.ensureDefaultAdmin();
 
     const botLocale = normalizeLocale(await db.getSetting('BOT_LOCALE'));
     const t = createT(botLocale);
@@ -29,6 +30,9 @@ export async function onRequestPost(context) {
     } catch {
       return new Response(t('webhook.badJson'), { status: 400 });
     }
+
+    await db.autoRepair();
+    await db.ensureDefaultAdmin();
 
     // Log update type so it's visible in CF Pages log viewer
     const updateType = update.message ? 'message' : update.callback_query ? 'callback_query' : 'other';
