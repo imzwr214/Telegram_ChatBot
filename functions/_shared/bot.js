@@ -1,4 +1,6 @@
 import { TG, esc, name, msgType } from './tg.js';
+import { adInput } from './ad-filter.js';
+import { adContext, handleAdCallback, markDelivered, pendingAdInput, privacyNotice } from './ad-bot.js';
 import { generateCode, generateWrongOptions } from './captcha.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
 import {
@@ -639,6 +641,9 @@ export async function processUpdate(update, env) {
     const t = createBotT(locale);
     const tg  = new TG(settings.BOT_TOKEN);
     const ctx = { tg, db, kv: env.KV, settings, baseUrl: env.baseUrl || '', t, waitUntil: env.waitUntil };
+    if (update.message?.chat?.type === 'private' || update.callback_query) {
+      ctx.ads = await adContext(env, settings);
+    }
     if (update.message)              await handleMsg(update.message, ctx);
     else if (update.edited_message)  await handleEditedMsg(update.edited_message, ctx);
     else if (update.callback_query)  await handleCb(update.callback_query, ctx);
@@ -806,7 +811,7 @@ async function handleAdminDeleteCommand(msg, { tg, db, t }) {
   return true;
 }
 
-async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
+async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads }) {
   if (!msg) return;
   const user = msg.from;
   if (!user || user.is_bot) return;
@@ -887,6 +892,10 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
     const [cmdFull] = msg.text.split(' ');
     const cmd = cmdFull.split('@')[0].slice(1).toLowerCase();
 
+    if (cmd === 'privacy' && ads) {
+      await privacyNotice({ tg, ads, t }, user.id).catch(() => {});
+      return;
+    }
     if (cmd === 'start') {
       await sendUserMsg({
         tg,
@@ -896,6 +905,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
         text: buildUserHomeText(settings, t),
         kb: userMainMenuKb(t),
       });
+      if (ads?.active) await privacyNotice({ tg, ads, t }, user.id, true).catch(() => {});
       return;
     }
     if (cmd === 'help') {
@@ -1024,7 +1034,10 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
             return { done: true };
           }
 
-          await kv.put(`pending:${user.id}`, JSON.stringify({ msgId: msg.message_id, type: msgType(msg) }), { expirationTtl: timeout });
+          const input = await pendingAdInput(ads, user.id, msg).catch(() => null);
+          const pending = { msgId: msg.message_id, type: msgType(msg) };
+          if (input) pending.ad = input;
+          await kv.put(`pending:${user.id}`, JSON.stringify(pending), { expirationTtl: timeout });
 
           if (captchaType === 'math') {
             const { question, answer, kb } = mkMathVerify();
@@ -1081,6 +1094,10 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
   const shouldForward = await shouldProcessMessageOnce(kv, 'user-to-admin-thread', msg.chat.id, msg.message_id);
   if (!shouldForward) return;
 
+  const mark = (copy, threadId) => {
+    if (!ads?.active || whitelisted || !dbUser?.is_verified) return;
+    return markDelivered({ tg, ads, t }, user.id, adInput(msg), groupId, threadId, copy).catch(() => {});
+  };
   // Use copyMessage to forward ALL content types with full formatting preserved
   const res = await tg.copyMsg({ chatId: groupId, fromChatId: msg.chat.id, msgId: msg.message_id, threadId: tid });
   if (res.ok) {
@@ -1095,6 +1112,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
     else await recordTask;
     await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
     await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
+    await mark(res, tid);
   } else {
     // Topic may have been deleted — clear stale thread, recreate, and retry once
     console.warn('copyMsg failed (thread may be deleted), retrying with new thread:', res);
@@ -1114,6 +1132,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil }) {
         else await recordTask;
         await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
         await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
+        await mark(retry, newTid);
         return;
       }
     }
@@ -1369,7 +1388,7 @@ async function handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId,
 }
 
 // ── Callback handler ──────────────────────────────────────────────────────────
-async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
+async function handleCb(q, { tg, db, kv, settings, t, waitUntil, ads }) {
   const { data, from: user, message } = q;
   const chatId  = message.chat.id;
   const msgId   = message.message_id;
@@ -1379,6 +1398,10 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
 
   try {
     // ── User callbacks ────────────────────────────────────────────────────────
+    if (data.startsWith('ads:')) {
+      await handleAdCallback(q, { tg, ads, t }, isAdmin, groupId);
+      return;
+    }
     if (data === 'user:msg' || data === 'user:contact') {
       await editUserText({
         tg,
@@ -1450,14 +1473,14 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
     // ── Math verification ─────────────────────────────────────────────────────
     if (data.startsWith('v:')) {
       const sel = data.slice(2);
-      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, null, t);
+      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, null, t, ads);
       return;
     }
 
     // ── Image verification ────────────────────────────────────────────────────
     if (data.startsWith('iv:')) {
       const [, sel, captchaId] = data.split(':');
-      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, captchaId, t);
+      await handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, captchaId, t, ads);
       return;
     }
 
@@ -1592,7 +1615,8 @@ async function handleCb(q, { tg, db, kv, settings, t, waitUntil }) {
   }
 }
 
-async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, captchaId, t) {
+async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, groupId, sel, captchaId, t, ads) {
+  if (chatId !== user.id || q.message.chat.type !== 'private') return;
   const locked = await withUserLock(
     kv,
     `verify-answer:${user.id}`,
@@ -1610,6 +1634,7 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
 
       const maxAtt = parseInt(settings.MAX_VERIFICATION_ATTEMPTS || '3', 10);
       if (sel === v.answer) {
+        await tg.answerCb({ id: q.id }).catch(() => {});
         await db.setUserVerified(user.id, true);
         await db.delVerify(user.id);
         if (captchaId) await kv.delete(`captcha_render:${captchaId}`);
@@ -1624,13 +1649,19 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
           if (tid && p.msgId) {
             const shouldForward = await shouldProcessMessageOnce(kv, 'verified-user-forward', chatId, p.msgId);
             if (shouldForward) {
-              await tg.copyMsg({ chatId: groupId, fromChatId: chatId, msgId: p.msgId, threadId: tid });
+              const copy = await tg.copyMsg({ chatId: groupId, fromChatId: chatId, msgId: p.msgId, threadId: tid });
+              if (!copy.ok) {
+                await tg.sendMsg({ chatId: user.id, text: t('sendFail') });
+                return;
+              }
               await db.addMsg({ userId: user.id, direction: 'incoming', content: t('content.verifiedForwarded') });
               await tg.sendMsg({ chatId: user.id, text: t('sentAfterVerify') });
+              if (ads?.active && !(settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id))) {
+                await markDelivered({ tg, ads, t }, user.id, p.ad, groupId, tid, copy).catch(() => {});
+              }
             }
           }
         }
-        await tg.answerCb({ id: q.id }).catch(() => {});
       } else {
         await db.incVerify(user.id);
         const att = v.attempts + 1;

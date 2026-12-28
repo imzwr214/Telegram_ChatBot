@@ -289,6 +289,8 @@
               <span class="settings-card-toggle-indicator">{{ isSectionOpen('messageFilter') ? '−' : '+' }}</span>
             </button>
             <div v-show="isSectionOpen('messageFilter')" class="settings-card-body">
+              <AdFilterSettings v-if="activeSection === 'messageFilter'" />
+              <div class="divider"></div>
               <div class="form-hint">{{ t('settings.feature.messageFilterHint') }}</div>
 
               <div class="message-filter-guide">
@@ -490,6 +492,7 @@
 import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
+import AdFilterSettings from '../components/AdFilterSettings.vue'
 import api from '../stores/api.js'
 import UserSearchPicker from '../components/UserSearchPicker.vue'
 import { useI18nStore } from '../stores/i18n'

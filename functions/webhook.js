@@ -40,7 +40,7 @@ export async function onRequestPost(context) {
     console.log(`[webhook] ${updateType} from user ${userId}`);
 
     const baseUrl = new URL(request.url).origin;
-    const ctx = { _db: db, KV: env.KV, baseUrl, waitUntil };
+    const ctx = { _db: db, KV: env.KV, D1: env.D1, AI: env.AI, verifiedWebhook: !!secret, baseUrl, waitUntil };
 
     waitUntil(processUpdate(update, ctx).catch(e => console.error('[processUpdate]', e)));
     return new Response(t('webhook.ok'));

@@ -11,6 +11,16 @@ function compactMessageContent(content) {
 
 export const D1_SCHEMA = `
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ad_config (id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ad_consent (
+  bot_id INTEGER, user_id INTEGER, choice TEXT NOT NULL, since INTEGER NOT NULL,
+  PRIMARY KEY(bot_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS ad_checks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, request_id TEXT UNIQUE,
+  verdict TEXT DEFAULT 'pending', review TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ad_checks_day ON ad_checks(day);
 CREATE TABLE IF NOT EXISTS users (
   user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT,
   language_code TEXT, thread_id INTEGER, is_verified INTEGER DEFAULT 0,
@@ -313,6 +323,10 @@ export class D1Store {
   async getAllWebUsersRaw() { return this.all('SELECT * FROM web_users') }
 
   async clearAppDataPreserveWebUsers(activeDb = 'kv') {
+    await this.exec('DELETE FROM ad_config')
+    await this.exec('DELETE FROM ad_consent')
+    // Keep today's anonymous reservations so resetting settings cannot reset the cap.
+    await this.exec("DELETE FROM ad_checks WHERE day < date('now')")
     await this.exec('DELETE FROM whitelist')
     await this.exec('DELETE FROM recent_convs')
     await this.exec('DELETE FROM messages')

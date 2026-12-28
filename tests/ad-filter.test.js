@@ -1,0 +1,249 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { AD_DEFAULTS, AD_MODELS } from '../shared/ad-filter.js'
+import { D1_SCHEMA } from '../functions/_shared/db-d1.js'
+import { DB } from '../functions/_shared/db.js'
+import { onRequest } from '../functions/api/[[path]].js'
+import { processUpdate } from '../functions/_shared/bot.js'
+import { TG } from '../functions/_shared/tg.js'
+import { adStats, classifyAd, readAdConfig, sanitizeAdText, setConsent } from '../functions/_shared/ad-filter.js'
+import { handleAdSettings } from '../functions/_shared/ad-settings.js'
+
+function fixture(t) {
+  const sql = new DatabaseSync(':memory:')
+  sql.exec(D1_SCHEMA)
+  t.after(() => sql.close())
+  const d1 = {
+    prepare(query) {
+      const stmt = sql.prepare(query)
+      let args = []
+      return {
+        bind(...params) { args = params; return this },
+        async first() { return stmt.get(...args) },
+        async run() { return stmt.run(...args) },
+        async all() { return { results: stmt.all(...args) } },
+      }
+    },
+  }
+  const calls = [], telegram = [], store = new Map()
+  const ai = { async run(model, input) { calls.push({ model, input }); return { choices: [{ message: { content: 'ad' } }] } } }
+  const config = { ...AD_DEFAULTS, enabled: true }
+  const enable = (c = config) => sql.prepare('INSERT OR REPLACE INTO ad_config VALUES(1,?)').run(JSON.stringify(c))
+  const settings = {
+    BOT_TOKEN: String(42), WEBHOOK_SECRET: crypto.randomUUID(), ADMIN_IDS: '17', FORUM_GROUP_ID: '-51',
+    VERIFICATION_ENABLED: 'true', WHITELIST_ENABLED: 'true', CAPTCHA_TYPE: 'math',
+  }
+  const user = { thread_id: 33, is_verified: 1 }
+  const db = {
+    getAllSettings: async () => settings, upsertUser: async () => {}, getUser: async () => user,
+    isWhitelisted: async () => false, addMsg: async () => {},
+    getVerify: async () => store.get('verify'),
+    setVerify: async (_, v) => store.set('verify', { ...v, expires_at: Date.now() + 60000 }),
+    delVerify: async () => store.delete('verify'), setUserVerified: async () => { user.is_verified = 1 },
+  }
+  const env = {
+    D1: d1, AI: ai, _db: db, verifiedWebhook: true,
+    KV: { get: async k => store.get(k), put: async (k, v) => store.set(k, v), delete: async k => store.delete(k) },
+  }
+  t.mock.method(TG.prototype, 'call', async (method, body) => {
+    telegram.push({ method, body })
+    return { ok: true, result: { message_id: 980 + telegram.length } }
+  })
+  const chat = { id: 11, type: 'private' }
+  const from = { id: 11, username: 'DO_NOT_SEND' }
+  let n = 0
+  const msg = (text, extra) => processUpdate({ message: {
+    message_id: ++n, chat, from, text, date: Math.floor(Date.now()/1000), ...extra,
+  } }, env)
+  const cb = (data, uid = 11, target = chat) => processUpdate({ callback_query: {
+    id: String(++n), data, from: { id: uid }, message: { chat: target, message_id: n },
+  } }, env)
+  const api = async (method, body, auth = true) => {
+    const request = new Request('https://example.org/api/ad-filter', {
+      method, body: JSON.stringify(body), headers: auth ? { Authorization: 'Bearer ' + crypto.randomUUID() } : {},
+    })
+    return handleAdSettings(request, env, db, k => k)
+  }
+  return { ai, d1, sql, db, env, api, msg, cb, telegram, user, store, settings, config, enable, calls }
+}
+
+test('default off, admin endpoint validates costs, allowed models, cap, test and disable', async t => {
+  const f = fixture(t)
+  const { api, config, d1, calls } = f
+  assert.deepEqual(await readAdConfig(d1), AD_DEFAULTS)
+  assert.equal((await (await api('GET')).json()).ready, true)
+  await f.msg('test')
+  assert.equal((await api('POST', { text: 'test', acknowledgeCost: true })).status, 400)
+  assert.equal((await api('PUT', { config }, false)).status, 403)
+  assert.equal((await api('PUT', { config })).status, 400)
+  for (const v of [{ limit: 501 }, { limit: 0 }, { model: 'custom' }, { enabled: 'true' }, { prompt: 'a'.repeat(301) }]) {
+    assert.equal((await api('PUT', { config: { ...config, ...v }, acknowledgeCost: true })).status, 400)
+  }
+  assert.equal(calls.length, 0)
+  config.model = Object.keys(AD_MODELS)[1]
+  config.prompt = 'shop'
+  assert.equal((await api('PUT', { config, acknowledgeCost: true })).status, 200)
+  assert.equal((await (await api('POST', { text: 'sample', acknowledgeCost: true })).json()).verdict, 'ad')
+  assert.equal(calls[0].model, config.model)
+  assert.match(calls[0].input.messages[0].content, /shop/)
+  assert.equal((await api('PUT', { config: AD_DEFAULTS })).status, 200)
+  await f.msg('test again')
+  assert.equal(calls.length, 1)
+})
+
+test('daily cap holds under concurrent calls, deduplication, revocation, midnight and stale config', async t => {
+  const { ai, d1, sql, config, enable, calls } = fixture(t)
+  config.limit = 4
+  enable()
+  const ctx = { ai, d1, config }
+  const sender = { bot: 42, uid: 11, mid: 1, date: Math.floor(Date.now()/1000) + 2 }
+  await setConsent(d1, 42, 11, 'yes')
+  await Promise.all(Array.from({ length: 5 }, () => classifyAd(ctx, 'test', sender)))
+  assert.equal(calls.length, 1)
+  await setConsent(d1, 42, 11, 'no')
+  await classifyAd(ctx, 'test', { ...sender, mid: 2 })
+  assert.equal(calls.length, 1)
+  await Promise.all(Array.from({ length: 10 }, () => classifyAd(ctx, 'test')))
+  assert.equal(calls.length, 4)
+  assert.equal((await adStats(d1)).used, 4)
+  sql.exec("UPDATE ad_checks SET day=date('now','-1 day')")
+  await classifyAd(ctx, 'after midnight')
+  enable(AD_DEFAULTS)
+  await classifyAd(ctx, 'disabled')
+  assert.equal(calls.length, 5)
+})
+
+test('ordinary message, masking, consent, withdrawal and admin-only review', async t => {
+  const { msg, cb, calls, telegram, enable, d1 } = fixture(t)
+  enable()
+  await msg('/start')
+  await msg('no consent')
+  assert.equal(calls.length, 0)
+  assert.ok(telegram.some(x => x.body.text?.includes('/privacy')))
+  await cb('ads:yes', 99)
+  await msg('still no consent')
+  assert.equal(calls.length, 0)
+  await cb('ads:yes')
+  await msg('广告 https://example.org/private @someone 13700000000')
+  assert.equal(calls.length, 1)
+  assert.doesNotMatch(JSON.stringify(calls[0]), /DO_NOT_SEND|example.org|someone|137000/)
+  assert.equal(calls[0].input.max_tokens, 32)
+  const flag = telegram.at(-1).body
+  assert.equal(flag.chat_id, -51)
+  assert.equal(flag.message_thread_id, 33)
+  assert.ok(flag.reply_to_message_id)
+  const data = flag.reply_markup.inline_keyboard[0][0].callback_data
+  const group = { id: -51, type: 'supergroup' }
+  await cb(data, 11, group)
+  await cb(data, 17, { id: 17, type: 'private' })
+  assert.equal((await adStats(d1)).reviewed, 0)
+  await cb(data, 17, group)
+  assert.equal((await adStats(d1)).reviewed, 1)
+  await cb('ads:no')
+  await msg('withdrawn')
+  assert.equal(calls.length, 1)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 4)
+})
+
+test('first message is checked only after verification, caption only, never media', async t => {
+  const { enable, cb, msg, user, calls, store, telegram } = fixture(t)
+  enable()
+  user.is_verified = 0
+  await cb('ads:yes')
+  await msg(undefined, { photo: [{ file_id: 'FILE' }], caption: '推广 @example' })
+  assert.equal(calls.length, 0)
+  assert.doesNotMatch(store.get('pending:11'), /example|FILE/)
+  await cb('v:' + store.get('verify').answer)
+  assert.equal(calls.length, 1)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 1)
+  assert.match(calls[0].input.messages[1].content, /推广/)
+  assert.ok(!store.has('pending:11'))
+})
+
+test('verification cannot reopen consent, including revoked pending messages', async t => {
+  const { enable, cb, msg, user, calls, store } = fixture(t)
+  enable()
+  user.is_verified = 0
+  await cb('ads:yes')
+  await msg('推广')
+  await cb('ads:no')
+  await cb('v:' + store.get('verify').answer)
+  assert.equal(calls.length, 0)
+})
+
+test('whitelist, existing rules, forwarded content, media, untrusted webhook and unavailable AI bypass', async t => {
+  const { enable, cb, msg, calls, settings, db, env } = fixture(t)
+  enable()
+  await cb('ads:yes')
+  db.isWhitelisted = async () => true
+  await msg('whitelisted')
+  db.isWhitelisted = async () => false
+  settings.MESSAGE_FILTER_RULES = JSON.stringify([{ type: 'text', value: 'blocked' }])
+  await msg('blocked')
+  await msg('ignored', { forward_origin: {} })
+  await msg(undefined, { photo: [] })
+  env.verifiedWebhook = false
+  await msg('no webhook secret')
+  env.verifiedWebhook = true
+  env.AI = null
+  await msg('no AI')
+  assert.equal(calls.length, 0)
+})
+
+test('provider failure or malformed output never blocks, retries or flags', async t => {
+  const { enable, cb, msg, ai, telegram, d1 } = fixture(t)
+  enable()
+  await cb('ads:yes')
+  ai.run = async () => { throw new Error('mock') }
+  await msg('error')
+  ai.run = async () => ({ response: 'ad <unexpected>' })
+  await msg('invalid')
+  ai.run = async () => ({ response: 'normal' })
+  await msg('normal')
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 3)
+  assert.deepEqual(await adStats(d1), { used: 3, flagged: 0, reviewed: 0, errors: 2 })
+  assert.equal(Array.from(sanitizeAdText('字'.repeat(700))).length, 500)
+})
+
+test('timeout is counted and never retried', async t => {
+  const { d1, config, enable } = fixture(t)
+  enable()
+  let tries = 0
+  const ai = { run() { tries++; return new Promise(() => {}) } }
+  const result = await classifyAd({ ai, d1, config }, 'slow')
+  assert.equal(result.verdict, 'error')
+  assert.equal(tries, 1)
+  assert.equal((await adStats(d1)).used, 1)
+})
+
+test('settings route rejects unauthenticated and non-admin requests before reading AI config', async t => {
+  const { env, store, calls } = fixture(t)
+  for (const method of ['ensureDefaultAdmin', 'autoRepair', 'getSetting']) {
+    t.mock.method(DB.prototype, method, async () => null)
+  }
+  t.mock.method(DB.prototype, 'getWebUserById', async () => ({ is_admin: 0 }))
+  const url = 'https://example.org/api/ad-filter'
+  const session = crypto.randomUUID()
+  store.set('sess:' + session, JSON.stringify({ userId: 77, exp: Date.now() + 60000 }))
+  for (const method of ['GET', 'PUT', 'POST']) {
+    const request = new Request(url, { method })
+    assert.equal((await onRequest({ request, env })).status, 401)
+    request.headers.set('Authorization', 'Bearer ' + session)
+    assert.equal((await onRequest({ request, env })).status, 403)
+  }
+  assert.equal(calls.length, 0)
+})
+
+test('failed verified copy does not trigger analysis or report success', async t => {
+  const { enable, cb, msg, user, calls, store, telegram } = fixture(t)
+  enable()
+  user.is_verified = 0
+  await cb('ads:yes')
+  await msg('promotion')
+  t.mock.method(TG.prototype, 'copyMsg', async () => ({ ok: false }))
+  await cb('v:' + store.get('verify').answer)
+  assert.equal(calls.length, 0)
+  assert.equal(telegram.at(-1).body.chat_id, 11)
+  assert.match(telegram.at(-1).body.text, /失败/)
+})
