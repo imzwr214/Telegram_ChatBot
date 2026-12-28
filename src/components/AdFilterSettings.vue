@@ -2,6 +2,7 @@
   <section class="ad-panel">
     <div class="ad-row">
       <strong>{{ t('ads.title') }}</strong>
+      <RouterLink to="/ad-inbox">{{ t('inbox.title') }}</RouterLink>
       <span v-if="saved" class="badge">{{ t(saved.enabled && ready ? 'ads.on' : 'bot.ads.off') }}</span>
       <button class="btn-ghost btn-sm" type="button" :disabled="busy" @click="load">{{ t('ads.refresh') }}</button>
     </div>

@@ -1,6 +1,6 @@
 import { TG, esc, name, msgType } from './tg.js';
 import { adInput } from './ad-filter.js';
-import { adContext, handleAdCallback, markDelivered, pendingAdInput, privacyNotice } from './ad-bot.js';
+import { adContext, handleAdCallback, holdAd, pendingAdInput, privacyNotice } from './ad-bot.js';
 import { generateCode, generateWrongOptions } from './captcha.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
 import {
@@ -401,7 +401,7 @@ async function withUserLock(kv, userLockId, fn, { ttlSeconds = 60, retries = 8, 
 }
 
 // ── 话题管理 ─────────────────────────────────────────────────────────────────
-async function getOrCreateThread(tg, db, user, groupId, kv, t) {
+export async function getOrCreateThread(tg, db, user, groupId, kv, t) {
   // 使用近似原子锁避免重复创建话题
   const lockKey = `lock:thread:${user.id}`;
   const existing = await db.getUser(user.id);
@@ -1088,16 +1088,14 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
     return;
   }
 
-  const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
-  if (!tid) { await tg.sendMsg({ chatId: user.id, text: t('sendFail') }); return; }
-
   const shouldForward = await shouldProcessMessageOnce(kv, 'user-to-admin-thread', msg.chat.id, msg.message_id);
   if (!shouldForward) return;
 
-  const mark = (copy, threadId) => {
-    if (!ads?.active || whitelisted || !dbUser?.is_verified) return;
-    return markDelivered({ tg, ads, t }, user.id, adInput(msg), groupId, threadId, copy).catch(() => {});
-  };
+  if (!whitelisted && dbUser?.is_verified && ads?.active &&
+      await holdAd({ tg, ads, t }, user.id, adInput(msg)).catch(() => false)) return;
+  const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
+  if (!tid) { await tg.sendMsg({ chatId: user.id, text: t('sendFail') }); return; }
+
   // Use copyMessage to forward ALL content types with full formatting preserved
   const res = await tg.copyMsg({ chatId: groupId, fromChatId: msg.chat.id, msgId: msg.message_id, threadId: tid });
   if (res.ok) {
@@ -1112,7 +1110,6 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
     else await recordTask;
     await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
     await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
-    await mark(res, tid);
   } else {
     // Topic may have been deleted — clear stale thread, recreate, and retry once
     console.warn('copyMsg failed (thread may be deleted), retrying with new thread:', res);
@@ -1132,7 +1129,6 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
         else await recordTask;
         await reactSentOk({ tg, chatId: msg.chat.id, msgId: msg.message_id });
         await tg.sendMsg({ chatId: user.id, text: t('sentToAdmin') });
-        await mark(retry, newTid);
         return;
       }
     }
@@ -1645,10 +1641,14 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
         if (pr && groupId) {
           await kv.delete(`pending:${user.id}`);
           const p = JSON.parse(pr);
-          const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
-          if (tid && p.msgId) {
+          if (p.msgId) {
             const shouldForward = await shouldProcessMessageOnce(kv, 'verified-user-forward', chatId, p.msgId);
             if (shouldForward) {
+              if ((await db.getUser(user.id))?.is_blocked) return;
+              if (ads?.active && !(settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id)) &&
+                  await holdAd({ tg, ads, t }, user.id, p.ad).catch(() => false)) return;
+              const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
+              if (!tid) return;
               const copy = await tg.copyMsg({ chatId: groupId, fromChatId: chatId, msgId: p.msgId, threadId: tid });
               if (!copy.ok) {
                 await tg.sendMsg({ chatId: user.id, text: t('sendFail') });
@@ -1656,9 +1656,6 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
               }
               await db.addMsg({ userId: user.id, direction: 'incoming', content: t('content.verifiedForwarded') });
               await tg.sendMsg({ chatId: user.id, text: t('sentAfterVerify') });
-              if (ads?.active && !(settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id))) {
-                await markDelivered({ tg, ads, t }, user.id, p.ad, groupId, tid, copy).catch(() => {});
-              }
             }
           }
         }
@@ -1940,7 +1937,7 @@ function parseAdminIds(str) {
   return (str || '').split(',').map(s => parseInt(s.trim(), 10)).filter(Boolean);
 }
 
-function isProtectedAdminUid(uid, settings) {
+export function isProtectedAdminUid(uid, settings) {
   const n = Number(uid);
   if (!Number.isFinite(n)) return false;
   return parseAdminIds(settings?.ADMIN_IDS).includes(n);

@@ -18,6 +18,7 @@ const router = createRouter({
     { path: '/recover', name: 'Recover', component: RecoverView, meta: { public: true } },
     { path: '/', name: 'Dashboard', component: DashboardView },
     { path: '/conversations', name: 'Conversations', component: ConversationsView },
+    { path: '/ad-inbox', name: 'AdInbox', component: () => import('../views/AdInboxView.vue') },
     { path: '/users', name: 'Users', component: UsersView },
     { path: '/whitelist', name: 'Whitelist', component: WhitelistView },
     { path: '/settings', name: 'Settings', component: SettingsView },

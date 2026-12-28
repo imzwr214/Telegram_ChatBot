@@ -183,6 +183,7 @@ const showAuthControls = computed(() => route.path !== '/login')
 const navItems = computed(() => [
   { to: '/', icon: 'dashboard', label: t('nav.dashboard') },
   { to: '/conversations', icon: 'conversations', label: t('nav.conversations') },
+  { to: '/ad-inbox', icon: 'block', label: t('inbox.title') },
   { to: '/users', icon: 'users', label: t('nav.users') },
   { to: '/whitelist', icon: 'whitelist', label: t('nav.whitelist') },
   { to: '/settings', icon: 'settings', label: t('nav.settings') },

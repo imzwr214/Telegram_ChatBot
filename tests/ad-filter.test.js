@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { AD_DEFAULTS, AD_MODELS } from '../shared/ad-filter.js'
 import { D1_SCHEMA } from '../functions/_shared/db-d1.js'
+import { handleInbox } from '../functions/_shared/ad-inbox.js'
 import { DB } from '../functions/_shared/db.js'
 import { onRequest } from '../functions/api/[[path]].js'
 import { processUpdate } from '../functions/_shared/bot.js'
@@ -15,6 +16,7 @@ function fixture(t) {
   sql.exec(D1_SCHEMA)
   t.after(() => sql.close())
   const d1 = {
+    async batch(statements) { return Promise.all(statements.map(s => s.run())) },
     prepare(query) {
       const stmt = sql.prepare(query)
       let args = []
@@ -65,7 +67,11 @@ function fixture(t) {
     })
     return handleAdSettings(request, env, db, k => k)
   }
-  return { ai, d1, sql, db, env, api, msg, cb, telegram, user, store, settings, config, enable, calls }
+  const inbox = async (action, id = 1, admin = 1) => handleInbox(new Request('https://example.org/api/ad-inbox', {
+    method: action ? 'POST' : 'GET', headers: { Authorization: 'Bearer ' + crypto.randomUUID() },
+    body: action ? JSON.stringify({ action, id }) : undefined,
+  }), env, db, { is_admin: admin, id: 17 }, k => k)
+  return { inbox, ai, d1, sql, db, env, api, msg, cb, telegram, user, store, settings, config, enable, calls }
 }
 
 test('default off, admin endpoint validates costs, allowed models, cap, test and disable', async t => {
@@ -115,7 +121,7 @@ test('daily cap holds under concurrent calls, deduplication, revocation, midnigh
 })
 
 test('ordinary message, masking, consent, withdrawal and admin-only review', async t => {
-  const { msg, cb, calls, telegram, enable, d1 } = fixture(t)
+  const { msg, cb, calls, telegram, enable, d1, inbox } = fixture(t)
   enable()
   await msg('/start')
   await msg('no consent')
@@ -129,16 +135,14 @@ test('ordinary message, masking, consent, withdrawal and admin-only review', asy
   assert.equal(calls.length, 1)
   assert.doesNotMatch(JSON.stringify(calls[0]), /DO_NOT_SEND|example.org|someone|137000/)
   assert.equal(calls[0].input.max_tokens, 32)
-  const flag = telegram.at(-1).body
-  assert.equal(flag.chat_id, -51)
-  assert.equal(flag.message_thread_id, 33)
-  assert.ok(flag.reply_to_message_id)
-  const data = flag.reply_markup.inline_keyboard[0][0].callback_data
-  const group = { id: -51, type: 'supergroup' }
-  await cb(data, 11, group)
-  await cb(data, 17, { id: 17, type: 'private' })
-  assert.equal((await adStats(d1)).reviewed, 0)
-  await cb(data, 17, group)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 2)
+  assert.equal((await inbox(null, 1, 0)).status, 403)
+  assert.equal((await inbox('release', 1, 0)).status, 403)
+  const { items } = await (await inbox()).json()
+  assert.equal(items.length, 1)
+  assert.doesNotMatch(items[0].preview, /example.org|someone|137000/)
+  const results = await Promise.all([inbox('release'), inbox('release')])
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
   assert.equal((await adStats(d1)).reviewed, 1)
   await cb('ads:no')
   await msg('withdrawn')
@@ -151,12 +155,13 @@ test('first message is checked only after verification, caption only, never medi
   enable()
   user.is_verified = 0
   await cb('ads:yes')
+  user.thread_id = null
   await msg(undefined, { photo: [{ file_id: 'FILE' }], caption: '推广 @example' })
   assert.equal(calls.length, 0)
   assert.doesNotMatch(store.get('pending:11'), /example|FILE/)
   await cb('v:' + store.get('verify').answer)
   assert.equal(calls.length, 1)
-  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 1)
+  assert.equal(telegram.filter(x => x.body.chat_id === -51).length, 0)
   assert.match(calls[0].input.messages[1].content, /推广/)
   assert.ok(!store.has('pending:11'))
 })
@@ -235,15 +240,79 @@ test('settings route rejects unauthenticated and non-admin requests before readi
   assert.equal(calls.length, 0)
 })
 
-test('failed verified copy does not trigger analysis or report success', async t => {
+test('failed verified copy does not report success', async t => {
   const { enable, cb, msg, user, calls, store, telegram } = fixture(t)
   enable()
   user.is_verified = 0
-  await cb('ads:yes')
   await msg('promotion')
   t.mock.method(TG.prototype, 'copyMsg', async () => ({ ok: false }))
   await cb('v:' + store.get('verify').answer)
   assert.equal(calls.length, 0)
   assert.equal(telegram.at(-1).body.chat_id, 11)
   assert.match(telegram.at(-1).body.text, /失败/)
+})
+
+test('all positive verdicts go to the inbox without any group interaction, including new users', async t => {
+  const { ai, enable, cb, msg, telegram, user, inbox } = fixture(t)
+  enable()
+  user.thread_id = null
+  await cb('ads:yes')
+  for (const label of ['suspect', 'scam', 'ad']) {
+    ai.run = async () => ({ response: label })
+    await msg('sample')
+  }
+  assert.deepEqual((await (await inbox()).json()).items.map(x => x.verdict), ['ad', 'scam', 'suspect'])
+  assert.equal(telegram.filter(x => x.body.chat_id === -51).length, 0)
+})
+
+test('review actions are scoped, silent and retain the row on failure', async t => {
+  const { enable, cb, msg, telegram, inbox, db, settings } = fixture(t)
+  enable()
+  await cb('ads:yes')
+  for (let i = 0; i < 3; i++) await msg('sample')
+  const events = []
+  db.blockUser = async uid => events.push(['block', uid])
+  db.addToWhitelist = async uid => events.push(['allow', uid])
+  settings.ADMIN_IDS = '11,17'
+  assert.equal((await inbox('block')).status, 403)
+  settings.ADMIN_IDS = '17'
+  settings.WHITELIST_ENABLED = 'false'
+  assert.equal((await inbox('allow', 2)).status, 409)
+  settings.WHITELIST_ENABLED = 'true'
+  assert.equal((await inbox('delete', 3)).status, 200)
+  assert.equal((await inbox('allow', 2)).status, 200)
+  assert.equal((await inbox('block')).status, 200)
+  assert.deepEqual(events, [['allow', 11], ['block', 11]])
+  assert.equal((await (await inbox()).json()).items.length, 0)
+  assert.equal(telegram.filter(x => x.body.chat_id === -51).length, 0)
+})
+
+test('failed release retains entry and a different bot cannot see it', async t => {
+  const { enable, cb, msg, inbox, settings } = fixture(t)
+  enable()
+  await cb('ads:yes')
+  await msg('sample')
+  t.mock.method(TG.prototype, 'copyMsg', async () => ({ ok: false }))
+  assert.equal((await inbox('release')).status, 502)
+  assert.equal((await (await inbox()).json()).items.length, 1)
+  settings.BOT_TOKEN = String(43)
+  assert.equal((await (await inbox()).json()).items.length, 0)
+  assert.equal((await inbox('release')).status, 409)
+})
+
+test('a new sender only creates a topic upon explicit release', async t => {
+  const { enable, cb, msg, inbox, telegram, db, user } = fixture(t)
+  enable()
+  user.thread_id = null
+  db.setUserThread = async (_, tid) => { user.thread_id = tid }
+  t.mock.method(TG.prototype, 'createTopic', async () => ({ ok: true, result: { message_thread_id: 71 } }))
+  await cb('ads:yes')
+  await msg('sample')
+  assert.equal(user.thread_id, null)
+  assert.equal((await inbox('release')).status, 200)
+  assert.equal(user.thread_id, 71)
+  const copies = telegram.filter(x => x.method === 'copyMessage')
+  assert.equal(copies.length, 1)
+  assert.equal(copies[0].body.message_thread_id, 71)
+  assert.equal(copies[0].body.from_chat_id, 11)
 })

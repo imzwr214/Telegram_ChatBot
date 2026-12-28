@@ -21,6 +21,13 @@ CREATE TABLE IF NOT EXISTS ad_checks (
   verdict TEXT DEFAULT 'pending', review TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_ad_checks_day ON ad_checks(day);
+CREATE TABLE IF NOT EXISTS ad_inbox (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, check_id INTEGER NOT NULL,
+  bot_id INTEGER NOT NULL, user_id INTEGER NOT NULL, message_id INTEGER NOT NULL,
+  preview TEXT NOT NULL, message_type TEXT NOT NULL, verdict TEXT NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()),
+  busy_until INTEGER DEFAULT 0, UNIQUE(bot_id,user_id,message_id)
+);
+CREATE INDEX IF NOT EXISTS idx_ad_inbox_bot ON ad_inbox(bot_id,id);
 CREATE TABLE IF NOT EXISTS users (
   user_id INTEGER PRIMARY KEY, username TEXT, first_name TEXT, last_name TEXT,
   language_code TEXT, thread_id INTEGER, is_verified INTEGER DEFAULT 0,
@@ -324,6 +331,7 @@ export class D1Store {
 
   async clearAppDataPreserveWebUsers(activeDb = 'kv') {
     await this.exec('DELETE FROM ad_config')
+    await this.exec('DELETE FROM ad_inbox')
     await this.exec('DELETE FROM ad_consent')
     // Keep today's anonymous reservations so resetting settings cannot reset the cap.
     await this.exec("DELETE FROM ad_checks WHERE day < date('now')")

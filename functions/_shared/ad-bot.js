@@ -51,21 +51,19 @@ export async function pendingAdInput(ads, uid, msg) {
   return state?.choice === 'yes' && msg.date >= state.since ? adInput(msg) : null
 }
 
-// Called only after successful delivery. AI failure cannot cause a Telegram retry.
-export async function markDelivered({ tg, ads, t }, uid, input, groupId, tid, copy) {
-  if (!ads?.active || !copy?.result?.message_id) return
+// Decide before any admin topic or card can be created.
+export async function holdAd({ tg, ads, t }, uid, input) {
+  if (!ads?.active) return false
   const state = await consentState(ads.d1, ads.bot, uid)
-  if (!state) return privacyNotice({ tg, ads, t }, uid, true)
-  if (!input || state.choice !== 'yes' || input.date < state.since) return
+  if (!state) await privacyNotice({ tg, ads, t }, uid, true)
+  if (!input || state?.choice !== 'yes' || input.date < state.since) return false
   const { verdict, id } = await classifyAd(ads, input.text, {
     bot: ads.bot, uid, mid: input.mid, date: input.date,
   })
-  if (!['suspect', 'ad', 'scam'].includes(verdict)) return
-  await tg.sendMsg({
-    chatId: groupId, threadId: tid, replyToMsgId: copy.result.message_id,
-    text: t('ads.flag', { label: t('ads.' + verdict) }),
-    kb: [['normal', 'ad'].map(label => ({
-      text: t('ads.' + label), callback_data: `ads:review:${id}:${label}`,
-    }))],
-  })
+  if (verdict === 'duplicate') return true
+  if (!['suspect', 'ad', 'scam'].includes(verdict)) return false
+  await ads.d1.prepare(`INSERT OR IGNORE INTO ad_inbox
+    (check_id,bot_id,user_id,message_id,preview,message_type,verdict) VALUES(?,?,?,?,?,?,?)`)
+    .bind(id, ads.bot, uid, input.mid, input.text, input.type || 'text', verdict).run()
+  return true
 }

@@ -10,6 +10,7 @@ import { normalizeBotLocale } from '../_shared/bot-i18n.js';
 import { exportBusinessDataSql, importBusinessDataSql } from '../_shared/db-sql.js';
 import { createT, normalizeLocale } from '../../shared/i18n.js';
 import { handleAdSettings } from '../_shared/ad-settings.js';
+import { handleInbox } from '../_shared/ad-inbox.js';
 
 export async function onRequest({ request, env }) {
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
@@ -164,6 +165,7 @@ export async function onRequest({ request, env }) {
   const webUser = await db.getWebUserById(sess.userId);
   if (!webUser) return err(t('auth.userNotFound'), 401);
 
+  if (path === '/ad-inbox') return handleInbox(request, env, db, webUser, t);
   if (path === '/ad-filter') {
     if (Number(webUser.is_admin) !== 1) return err(t('auth.unauthorized'), 403);
     return handleAdSettings(request, env, db, t);
