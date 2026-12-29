@@ -126,7 +126,11 @@ test('ordinary message, masking, consent, withdrawal and admin-only review', asy
   await msg('/start')
   await msg('no consent')
   assert.equal(calls.length, 0)
+  assert.equal(telegram.some(x => x.body.text?.includes('/privacy')), false)
+  assert.equal(JSON.stringify(telegram).includes('ads:yes'), false)
+  await msg('/privacy')
   assert.ok(telegram.some(x => x.body.text?.includes('/privacy')))
+  assert.equal(telegram.at(-1).body.reply_markup.inline_keyboard.flat()[0].callback_data, 'ads:yes')
   await cb('ads:yes', 99)
   await msg('still no consent')
   assert.equal(calls.length, 0)
@@ -164,6 +168,18 @@ test('first message is checked only after verification, caption only, never medi
   assert.equal(telegram.filter(x => x.body.chat_id === -51).length, 0)
   assert.match(calls[0].input.messages[1].content, /推广/)
   assert.ok(!store.has('pending:11'))
+})
+
+test('verification without consent never prompts or invokes AI', async t => {
+  const { enable, cb, msg, user, calls, store, telegram, sql } = fixture(t)
+  enable()
+  user.is_verified = 0
+  await msg('hello')
+  await cb('v:' + store.get('verify').answer)
+  assert.equal(calls.length, 0)
+  assert.equal(sql.prepare('SELECT count(*) AS n FROM ad_consent').get().n, 0)
+  assert.equal(JSON.stringify(telegram).includes('ads:yes'), false)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 1)
 })
 
 test('verification cannot reopen consent, including revoked pending messages', async t => {

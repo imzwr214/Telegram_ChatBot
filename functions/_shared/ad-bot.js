@@ -7,21 +7,17 @@ export async function adContext(env, settings) {
   return { d1: env.D1, bot, config, ai: env.AI, active: !!(env.AI && config?.enabled) }
 }
 
-export async function privacyNotice({ tg, ads, t }, uid, automatic = false) {
+export async function privacyNotice({ tg, ads, t }, uid) {
   if (!ads) return
   const state = await consentState(ads.d1, ads.bot, uid)
-  if (automatic && state) return
+  if (!ads.active && state?.choice !== 'yes') return tg.sendMsg({ chatId: uid, text: t('ads.off') })
   const kb = []
   if (ads.active && state?.choice !== 'yes') kb.push([{ text: t('ads.allow'), callback_data: 'ads:yes' }])
-  kb.push([{ text: t('ads.deny'), callback_data: 'ads:no' }])
-  const result = await tg.sendMsg({
+  if (state?.choice === 'yes') kb.push([{ text: t('ads.deny'), callback_data: 'ads:no' }])
+  return tg.sendMsg({
     chatId: uid, kb,
     text: t('ads.notice') + '\n\n' + t(!ads.active ? 'ads.off' : state?.choice === 'yes' ? 'ads.yes' : 'ads.no'),
   })
-  if (result?.ok && !state) {
-    await ads.d1.prepare("INSERT OR IGNORE INTO ad_consent(bot_id,user_id,choice,since) VALUES(?,?,'asked',unixepoch())")
-      .bind(ads.bot, uid).run()
-  }
 }
 
 export async function handleAdCallback(q, { tg, ads, t }, isAdmin, groupId) {
@@ -52,11 +48,10 @@ export async function pendingAdInput(ads, uid, msg) {
 }
 
 // Decide before any admin topic or card can be created.
-export async function holdAd({ tg, ads, t }, uid, input) {
-  if (!ads?.active) return false
+export async function holdAd(ads, uid, input) {
+  if (!ads?.active || !input) return false
   const state = await consentState(ads.d1, ads.bot, uid)
-  if (!state) await privacyNotice({ tg, ads, t }, uid, true)
-  if (!input || state?.choice !== 'yes' || input.date < state.since) return false
+  if (state?.choice !== 'yes' || input.date < state.since) return false
   const { verdict, id } = await classifyAd(ads, input.text, {
     bot: ads.bot, uid, mid: input.mid, date: input.date,
   })

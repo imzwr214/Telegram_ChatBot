@@ -905,7 +905,6 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
         text: buildUserHomeText(settings, t),
         kb: userMainMenuKb(t),
       });
-      if (ads?.active) await privacyNotice({ tg, ads, t }, user.id, true).catch(() => {});
       return;
     }
     if (cmd === 'help') {
@@ -1092,7 +1091,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
   if (!shouldForward) return;
 
   if (!whitelisted && dbUser?.is_verified && ads?.active &&
-      await holdAd({ tg, ads, t }, user.id, adInput(msg)).catch(() => false)) return;
+      await holdAd(ads, user.id, adInput(msg)).catch(() => false)) return;
   const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
   if (!tid) { await tg.sendMsg({ chatId: user.id, text: t('sendFail') }); return; }
 
@@ -1646,7 +1645,7 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
             if (shouldForward) {
               if ((await db.getUser(user.id))?.is_blocked) return;
               if (ads?.active && !(settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id)) &&
-                  await holdAd({ tg, ads, t }, user.id, p.ad).catch(() => false)) return;
+                  await holdAd(ads, user.id, p.ad).catch(() => false)) return;
               const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
               if (!tid) return;
               const copy = await tg.copyMsg({ chatId: groupId, fromChatId: chatId, msgId: p.msgId, threadId: tid });
