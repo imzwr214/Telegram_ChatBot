@@ -8,7 +8,7 @@ import { DB } from '../functions/_shared/db.js'
 import { onRequest } from '../functions/api/[[path]].js'
 import { processUpdate } from '../functions/_shared/bot.js'
 import { TG } from '../functions/_shared/tg.js'
-import { adStats, classifyAd, localAd, readAdConfig, sanitizeAdText, setConsent } from '../functions/_shared/ad-filter.js'
+import { adStats, classifyAd, localAd, readAdConfig, sanitizeAdText } from '../functions/_shared/ad-filter.js'
 import { handleAdSettings } from '../functions/_shared/ad-settings.js'
 
 function fixture(t) {
@@ -100,17 +100,13 @@ test('default off, admin endpoint validates costs, allowed models, cap, test and
   assert.equal(calls.length, 1)
 })
 
-test('daily cap holds under concurrent calls, deduplication, revocation, midnight and stale config', async t => {
+test('daily cap holds under concurrent calls, deduplication, midnight and stale config', async t => {
   const { ai, d1, sql, config, enable, calls } = fixture(t)
   config.limit = 4
   enable()
   const ctx = { ai, d1, config }
   const sender = { bot: 42, uid: 11, mid: 1, date: Math.floor(Date.now()/1000) + 2 }
-  await setConsent(d1, 42, 11, 'yes')
   await Promise.all(Array.from({ length: 5 }, () => classifyAd(ctx, 'test', sender)))
-  assert.equal(calls.length, 1)
-  await setConsent(d1, 42, 11, 'no')
-  await classifyAd(ctx, 'test', { ...sender, mid: 2 })
   assert.equal(calls.length, 1)
   await Promise.all(Array.from({ length: 10 }, () => classifyAd(ctx, 'test')))
   assert.equal(calls.length, 4)
@@ -122,26 +118,18 @@ test('daily cap holds under concurrent calls, deduplication, revocation, midnigh
   assert.equal(calls.length, 5)
 })
 
-test('ordinary message, masking, consent, withdrawal and admin-only review', async t => {
+test('ordinary message, fixed model signals and admin-only review', async t => {
   const { msg, cb, calls, telegram, enable, d1, inbox } = fixture(t)
   enable()
   await msg('/start')
-  await msg('no consent')
   assert.equal(calls.length, 0)
-  assert.equal(telegram.some(x => x.body.text?.includes('/privacy')), false)
-  assert.equal(JSON.stringify(telegram).includes('ads:yes'), false)
-  await msg('/privacy')
-  assert.ok(telegram.some(x => x.body.text?.includes('/privacy')))
-  assert.equal(telegram.at(-1).body.reply_markup.inline_keyboard.flat()[0].callback_data, 'ads:yes')
-  await cb('ads:yes', 99)
-  await msg('still no consent')
-  assert.equal(calls.length, 0)
-  await cb('ads:yes')
-  await msg('广告 https://example.org/private @someone 13700000000')
+  await cb('ads:no')
+  await msg('敏感测试词 限时推广 https://example.org/private @someone 13700000000')
   assert.equal(calls.length, 1)
-  assert.doesNotMatch(JSON.stringify(calls[0]), /DO_NOT_SEND|example.org|someone|137000/)
+  assert.doesNotMatch(JSON.stringify(calls[0]), /敏感测试词|DO_NOT_SEND|example.org|someone|137000/)
+  assert.deepEqual(JSON.parse(calls[0].input.messages[1].content), { signals: ['推广', '联系方式', '链接'] })
   assert.equal(calls[0].input.max_tokens, 32)
-  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 2)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 0)
   assert.equal((await inbox(null, 1, 0)).status, 403)
   assert.equal((await inbox('release', 1, 0)).status, 403)
   const { items } = await (await inbox()).json()
@@ -150,17 +138,13 @@ test('ordinary message, masking, consent, withdrawal and admin-only review', asy
   const results = await Promise.all([inbox('release', items[0].id), inbox('release', items[0].id)])
   assert.deepEqual(results.map(r => r.status).sort(), [200, 409])
   assert.equal((await adStats(d1)).reviewed, 1)
-  await cb('ads:no')
-  await msg('withdrawn')
-  assert.equal(calls.length, 1)
-  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 4)
+  assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 1)
 })
 
 test('first message is checked only after verification, caption only, never media', async t => {
   const { enable, cb, msg, user, calls, store, telegram } = fixture(t)
   enable()
   user.is_verified = 0
-  await cb('ads:yes')
   user.thread_id = null
   await msg(undefined, { photo: [{ file_id: 'FILE' }], caption: '推广 @example' })
   assert.equal(calls.length, 0)
@@ -172,34 +156,22 @@ test('first message is checked only after verification, caption only, never medi
   assert.ok(!store.has('pending:11'))
 })
 
-test('verification without consent never prompts or invokes AI', async t => {
-  const { enable, cb, msg, user, calls, store, telegram, sql } = fixture(t)
+test('first verified ordinary message uses AI with no prompt and reaches the admin', async t => {
+  const { enable, cb, msg, user, ai, store, telegram } = fixture(t)
   enable()
   user.is_verified = 0
-  await msg('hello')
+  const seen = []
+  ai.run = async (_, request) => { seen.push(request.messages[1].content); return { response: 'normal' } }
+  await msg('请问 VPS 多少钱？')
   await cb('v:' + store.get('verify').answer)
-  assert.equal(calls.length, 0)
-  assert.equal(sql.prepare('SELECT count(*) AS n FROM ad_consent').get().n, 0)
+  assert.deepEqual(seen.map(JSON.parse), [{ signals: ['询价', '疑问'] }])
   assert.equal(JSON.stringify(telegram).includes('ads:yes'), false)
   assert.equal(telegram.filter(x => x.method === 'copyMessage').length, 1)
-  assert.equal(sql.prepare('SELECT count(*) AS n FROM ad_inbox').get().n, 0)
 })
 
-test('verification cannot reopen consent, including revoked pending messages', async t => {
-  const { enable, cb, msg, user, calls, store } = fixture(t)
-  enable()
-  user.is_verified = 0
-  await cb('ads:yes')
-  await msg('推广')
-  await cb('ads:no')
-  await cb('v:' + store.get('verify').answer)
-  assert.equal(calls.length, 0)
-})
-
-test('whitelist does not skip screening, indirect inputs and missing AI do not invoke the provider', async t => {
+test('whitelist and forwarded text are screened, media without captions and missing AI skip inference', async t => {
   const { enable, cb, msg, calls, settings, db, env } = fixture(t)
   enable()
-  await cb('ads:yes')
   db.isWhitelisted = async () => true
   await msg('whitelisted')
   assert.equal(calls.length, 1)
@@ -213,13 +185,12 @@ test('whitelist does not skip screening, indirect inputs and missing AI do not i
   env.verifiedWebhook = true
   env.AI = null
   await msg('no AI')
-  assert.equal(calls.length, 1)
+  assert.equal(calls.length, 2)
 })
 
 test('provider failure and malformed output do not suppress ordinary messages', async t => {
   const { enable, cb, msg, ai, telegram, d1 } = fixture(t)
   enable()
-  await cb('ads:yes')
   ai.run = async () => { throw new Error('mock') }
   await msg('error')
   ai.run = async () => ({ response: 'ad <unexpected>' })
@@ -264,7 +235,6 @@ test('settings route rejects unauthenticated and non-admin requests before readi
 test('failed verified copy does not report success', async t => {
   const { enable, cb, msg, user, ai, store, telegram } = fixture(t)
   enable()
-  await cb('ads:yes')
   ai.run = async () => ({ response: 'normal' })
   user.is_verified = 0
   await msg('promotion')
@@ -279,7 +249,6 @@ test('all positive verdicts go to the inbox without any group interaction, inclu
   const { ai, enable, cb, msg, telegram, user, inbox } = fixture(t)
   enable()
   user.thread_id = null
-  await cb('ads:yes')
   for (const label of ['suspect', 'scam', 'ad']) {
     ai.run = async () => ({ response: label })
     await msg('sample')
@@ -291,7 +260,6 @@ test('all positive verdicts go to the inbox without any group interaction, inclu
 test('review actions are scoped, silent and retain the row on failure', async t => {
   const { enable, cb, msg, telegram, inbox, db, settings } = fixture(t)
   enable()
-  await cb('ads:yes')
   for (let i = 0; i < 3; i++) await msg('sample')
   const events = []
   db.blockUser = async uid => events.push(['block', uid])
@@ -313,7 +281,6 @@ test('review actions are scoped, silent and retain the row on failure', async t 
 test('failed release retains entry and a different bot cannot see it', async t => {
   const { enable, cb, msg, inbox, settings } = fixture(t)
   enable()
-  await cb('ads:yes')
   await msg('sample')
   t.mock.method(TG.prototype, 'copyMsg', async () => ({ ok: false }))
   assert.equal((await inbox('release')).status, 502)
@@ -329,7 +296,6 @@ test('a new sender only creates a topic upon explicit release', async t => {
   user.thread_id = null
   db.setUserThread = async (_, tid) => { user.thread_id = tid }
   t.mock.method(TG.prototype, 'createTopic', async () => ({ ok: true, result: { message_thread_id: 71 } }))
-  await cb('ads:yes')
   await msg('sample')
   assert.equal(user.thread_id, null)
   assert.equal((await inbox('release')).status, 200)
@@ -340,7 +306,7 @@ test('a new sender only creates a topic upon explicit release', async t => {
   assert.equal(copies[0].body.from_chat_id, 11)
 })
 
-test('unconsented first-message payment spam stays silent across verification and later sends', async t => {
+test('first-message payment spam stays silent across verification and later sends', async t => {
   const { enable, cb, msg, user, calls, store, telegram, inbox } = fixture(t)
   enable()
   user.thread_id = null
@@ -365,7 +331,7 @@ test('individual currency names, quotations and service questions do not trigger
   }
 })
 
-test('without consent or a provider, only locally matched ads are held, including whitelist traffic', async t => {
+test('without a provider, only locally matched ads are held, including whitelist traffic', async t => {
   const { enable, env, db, msg, calls, inbox, telegram, settings } = fixture(t)
   enable()
   env.AI = undefined
@@ -385,7 +351,6 @@ test('without consent or a provider, only locally matched ads are held, includin
 test('local ad matching covers text beyond the preview and does not bill a model call', async t => {
   const { enable, cb, msg, calls, inbox, telegram } = fixture(t)
   enable()
-  await cb('ads:yes')
   await msg('字'.repeat(510) + '全球ＴＧ账\u200b号 批发 库存 @example')
   assert.equal(calls.length, 0)
   assert.equal((await (await inbox()).json()).items[0].verdict, 'local')

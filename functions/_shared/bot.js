@@ -1,6 +1,6 @@
 import { TG, esc, name, msgType } from './tg.js';
 import { adInput } from './ad-filter.js';
-import { adContext, handleAdCallback, holdAd, privacyNotice } from './ad-bot.js';
+import { adContext, handleAdCallback, holdAd } from './ad-bot.js';
 import { generateCode, generateWrongOptions } from './captcha.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
 import {
@@ -892,10 +892,6 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
     const [cmdFull] = msg.text.split(' ');
     const cmd = cmdFull.split('@')[0].slice(1).toLowerCase();
 
-    if (cmd === 'privacy' && ads) {
-      await privacyNotice({ tg, ads, t }, user.id).catch(() => {});
-      return;
-    }
     if (cmd === 'start') {
       await sendUserMsg({
         tg,
