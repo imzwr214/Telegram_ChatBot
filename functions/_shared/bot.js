@@ -1,6 +1,6 @@
 import { TG, esc, name, msgType } from './tg.js';
 import { adInput } from './ad-filter.js';
-import { adContext, handleAdCallback, holdAd, pendingAdInput, privacyNotice } from './ad-bot.js';
+import { adContext, handleAdCallback, holdAd, privacyNotice } from './ad-bot.js';
 import { generateCode, generateWrongOptions } from './captcha.js';
 import { createBotT, getBotCommands, normalizeBotLocale } from './bot-i18n.js';
 import {
@@ -1033,9 +1033,8 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
             return { done: true };
           }
 
-          const input = await pendingAdInput(ads, user.id, msg).catch(() => null);
           const pending = { msgId: msg.message_id, type: msgType(msg) };
-          if (input) pending.ad = input;
+          if (ads?.active) pending.ad = adInput(msg);
           await kv.put(`pending:${user.id}`, JSON.stringify(pending), { expirationTtl: timeout });
 
           if (captchaType === 'math') {
@@ -1090,8 +1089,7 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
   const shouldForward = await shouldProcessMessageOnce(kv, 'user-to-admin-thread', msg.chat.id, msg.message_id);
   if (!shouldForward) return;
 
-  if (!whitelisted && dbUser?.is_verified && ads?.active &&
-      await holdAd(ads, user.id, adInput(msg)).catch(() => false)) return;
+  if (ads?.active && await screenIncoming(tg, ads, user.id, adInput(msg), t)) return;
   const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
   if (!tid) { await tg.sendMsg({ chatId: user.id, text: t('sendFail') }); return; }
 
@@ -1136,6 +1134,17 @@ async function handleMsg(msg, { tg, db, kv, settings, baseUrl, t, waitUntil, ads
   }
 }
 
+
+async function screenIncoming(tg, ads, uid, input, t) {
+  try {
+    return await holdAd(ads, uid, input);
+  } catch {
+    // Never send unchecked content to the group or log the sender's text.
+    console.error('Ad screening unavailable');
+    await tg.sendMsg({ chatId: uid, text: t('sendFail') }).catch(() => {});
+    return true;
+  }
+}
 
 async function handleAdminPrivateMsg(msg, user, { tg, db, kv, settings, groupId, t, waitUntil }) {
   const protectedAdminIds = new Set(parseAdminIds(settings.ADMIN_IDS).map(Number));
@@ -1644,8 +1653,8 @@ async function handleVerifyAnswer(q, tg, db, kv, user, chatId, msgId, settings, 
             const shouldForward = await shouldProcessMessageOnce(kv, 'verified-user-forward', chatId, p.msgId);
             if (shouldForward) {
               if ((await db.getUser(user.id))?.is_blocked) return;
-              if (ads?.active && !(settings.WHITELIST_ENABLED === 'true' && await db.isWhitelisted(user.id)) &&
-                  await holdAd(ads, user.id, p.ad).catch(() => false)) return;
+              const input = p.ad || { mid: p.msgId, type: p.type || 'text' };
+              if (ads?.active && await screenIncoming(tg, ads, user.id, input, t)) return;
               const tid = await getOrCreateThread(tg, db, user, groupId, kv, t);
               if (!tid) return;
               const copy = await tg.copyMsg({ chatId: groupId, fromChatId: chatId, msgId: p.msgId, threadId: tid });
